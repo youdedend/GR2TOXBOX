@@ -37,18 +37,18 @@ namespace Gr2Port::D3D12 {
 ///
 /// ### Ownership
 ///
-/// D3D12MA ties the memory to the `D3D12MA::Allocation`, not to the resource:
-/// `Allocation::GetResource()` is a *borrowed* pointer, and releasing the resource
-/// alone leaks every byte. But keeping the `Allocation` alive through a
-/// `ComPtr` with a custom deleter creates a cycle, because the `Allocation`
-/// itself holds a reference to the resource.
+/// D3D12MA ties the memory to the `D3D12MA::Allocation`, which itself holds the
+/// resource's initial reference: `Allocation::GetResource()` is a *borrowed*
+/// pointer, releasing the resource alone leaks every byte, and calling
+/// `Allocation::SetResource(nullptr)` without holding another reference destroys
+/// the resource on the spot.
 ///
-/// The cycle is broken the way D3D12MA intends: once the resource has been
-/// created and a reference taken, `Allocation::SetResource(nullptr)` drops the
-/// allocation's reference to it. The resource is then owned by the caller's
-/// `ComPtr`, the allocation is owned by that `ComPtr`'s deleter, and releasing
-/// the resource destroys the allocation and returns the memory. Nothing leaks and
-/// nothing dangles.
+/// `Allocator::CreateResource` therefore requests `ppvResource` from D3D12MA,
+/// which `QueryInterface`s a second reference for the caller (refcount 2: one
+/// owned by `ResourcePtr`, one owned by the `Allocation`). `ResourcePtr::Reset`
+/// releases them in D3D12MA's documented order — the resource first, then the
+/// allocation that owns the heap block a placed resource lives in. Nothing leaks
+/// and nothing dangles.
 ///
 /// ### Eviction contract
 ///
@@ -105,8 +105,8 @@ public:
     }
 
     /// Releases the resource, then the allocation, and decrements the committed
-    /// counter. The order matters: `Allocator` clears the allocation's reference
-    /// to the resource at creation, so the resource must die first.
+    /// counter. The order matters: a placed resource must release its reference
+    /// before the allocation whose heap block it occupies is freed.
     void Reset() noexcept;
 
     [[nodiscard]] ID3D12Resource* Get() const noexcept {

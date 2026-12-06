@@ -882,8 +882,13 @@ void InitializeConsoleSettings(const std::filesystem::path& local_state) {
         {PathType::GameDataDir,"userdata/data"},{PathType::CapturesDir,"userdata/captures"},
         {PathType::CacheDir,"userdata/cache"},{PathType::TrophyDir,"userdata/trophy"},
         {PathType::SaveDataDir,"userdata/savedata"}}) {
-        const auto path=writable_root/name;
-        Common::UwpFs::CreateDirectories(path); Common::FS::SetUserPath(type,path);
+        const auto path = writable_root / name;
+        if (!Common::UwpFs::CreateDirectories(path)) {
+            LOG_ERROR(Common_Filesystem, "Could not create console user directory {}",
+                      Common::FS::PathToUTF8String(path));
+            continue;
+        }
+        Common::FS::SetUserPath(type, path);
     }
     Common::Log::Setup(Common::FS::LOG_FILE);
     EmulatorSettings.Load(); UserSettings.Load();

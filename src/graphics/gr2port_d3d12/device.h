@@ -9,7 +9,10 @@
 #include <vector>
 #include "common/types.h"
 
-#if defined(_WIN32)
+// GR2_HOST_CHECK_D3D12 lets Linux host tests include this interface against
+// tools/ci/d3d12_stub without defining _WIN32 (which would switch libstdc++ and
+// fmt into their Windows branches on a non-Windows toolchain).
+#if defined(_WIN32) || defined(GR2_HOST_CHECK_D3D12)
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>

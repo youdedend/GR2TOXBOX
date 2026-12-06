@@ -41,7 +41,8 @@ void UpdateLogFlushLevel(std::string_view log_flush_level);
 void VLog(Class log_class, Level level, const char* file, int line, const char* func,
           fmt::string_view format, fmt::format_args args);
 
-#if defined(GR2_XBOX_BUDGET_SELFTEST) || defined(GR2_CHORDS_SELFTEST)
+#if defined(GR2_XBOX_BUDGET_SELFTEST) || defined(GR2_CHORDS_SELFTEST) || \
+    defined(GR2_D3D12_ALLOCATOR_SELFTEST)
 // The self-tests link src/tests/selftest_log.cpp instead of the real log.cpp,
 // which would pull in the file sinks, the emulator settings singleton and path
 // handling just to print a line. These accessors let a test assert on a message.

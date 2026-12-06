@@ -86,20 +86,27 @@ bool CreateDirectories(const std::filesystem::path& path) noexcept {
     if (path.empty()) {
         return false;
     }
-    if (IsDirectory(path)) {
+    const std::filesystem::path normal = path.lexically_normal();
+    if (IsDirectory(normal)) {
         return true;
     }
-    std::filesystem::path accum;
-    for (const auto& part : path.lexically_normal()) {
-        accum /= part;
-        if (accum == path.root_path() || accum == path.root_name()) {
-            continue;
-        }
-        if (!IsDirectory(accum) && !CreateDirectoryPath(accum)) {
-            return false;
-        }
+    // Try the leaf first. Walking from the drive root instead probes ancestors
+    // above the package's LocalState (C:\Users, ...\Packages), which the UWP file
+    // broker refuses with ERROR_ACCESS_DENIED even though LocalState itself is
+    // writable -- so LocalState\userdata was never created and every child path
+    // paid nine broker round-trips at boot. When the parent already exists, one
+    // CreateDirectoryFromAppW creates the leaf without touching those ancestors.
+    if (CreateDirectoryPath(normal)) {
+        return true;
     }
-    return IsDirectory(path);
+    if (GetLastError() != ERROR_PATH_NOT_FOUND) {
+        return false;
+    }
+    const std::filesystem::path parent = normal.parent_path();
+    if (parent.empty() || parent == normal) {
+        return false;
+    }
+    return CreateDirectories(parent) && CreateDirectoryPath(normal);
 }
 
 bool RemoveFile(const std::filesystem::path& path) noexcept {

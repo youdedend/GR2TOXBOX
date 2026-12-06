@@ -12,6 +12,23 @@ using HRESULT = long;
 using BOOL = int;
 #define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
 #define FAILED(hr) (((HRESULT)(hr)) < 0)
+// HRESULT is a signed 32-bit value in the Windows SDK. `long` is 64-bit on
+// Linux hosts, so sign-extend through int32_t or FAILED(E_INVALIDARG) would be
+// false in host tests.
+constexpr HRESULT HresultFromBits(std::uint32_t bits) {
+    return static_cast<HRESULT>(static_cast<std::int32_t>(bits));
+}
+constexpr HRESULT S_OK = 0;
+constexpr HRESULT S_FALSE = 1;
+constexpr HRESULT E_NOTIMPL = HresultFromBits(0x80004001u);
+constexpr HRESULT E_NOINTERFACE = HresultFromBits(0x80004002u);
+constexpr HRESULT E_POINTER = HresultFromBits(0x80004003u);
+constexpr HRESULT E_FAIL = HresultFromBits(0x80004005u);
+constexpr HRESULT E_OUTOFMEMORY = HresultFromBits(0x8007000Eu);
+constexpr HRESULT E_INVALIDARG = HresultFromBits(0x80070057u);
+constexpr HRESULT DXGI_ERROR_DEVICE_HUNG = HresultFromBits(0x887A0006u);
+constexpr HRESULT DXGI_ERROR_DEVICE_REMOVED = HresultFromBits(0x887A0005u);
+constexpr HRESULT DXGI_ERROR_DEVICE_RESET = HresultFromBits(0x887A0007u);
 #ifndef TRUE
 #define TRUE 1
 #define FALSE 0
@@ -177,7 +194,9 @@ enum D3D12_CLEAR_FLAGS {
 #define D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES 0xffffffff
 #define D3D12_TEXTURE_DATA_PITCH_ALIGNMENT 256
 #define D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT 512
-#define UINT_MAX 0xffffffff
+#ifndef UINT_MAX
+#define UINT_MAX 0xffffffffU
+#endif
 
 struct ID3D12Object;
 struct ID3D12RootSignature;
@@ -346,7 +365,7 @@ struct D3D12_ROOT_SIGNATURE_DESC {
 };
 struct D3D12_TEXTURE_COPY_LOCATION { ID3D12Resource* pResource; D3D12_TEXTURE_COPY_TYPE Type;D3D12_PLACED_SUBRESOURCE_FOOTPRINT PlacedFootprint; UINT SubresourceIndex; };
 
-struct ID3D12Object : IUnknown {};
+struct ID3D12Object : IUnknown { virtual HRESULT SetName(LPCWSTR) = 0; };
 struct ID3D12DeviceChild : ID3D12Object {};
 struct ID3D12Pageable : ID3D12DeviceChild {};
 struct ID3D12CommandAllocator : ID3D12Pageable { virtual HRESULT Reset() = 0; };
@@ -446,6 +465,7 @@ struct ID3D12Device : ID3D12Object {
     virtual void CreateRenderTargetView(ID3D12Resource*,const D3D12_RENDER_TARGET_VIEW_DESC*,D3D12_CPU_DESCRIPTOR_HANDLE)=0;
     virtual HRESULT CreateCommittedResource(const D3D12_HEAP_PROPERTIES*,D3D12_HEAP_FLAGS,const D3D12_RESOURCE_DESC*,D3D12_RESOURCE_STATES,const D3D12_CLEAR_VALUE*,const GUID&,void**)=0;
     virtual void GetCopyableFootprints(const D3D12_RESOURCE_DESC*,UINT,UINT,UINT64,D3D12_PLACED_SUBRESOURCE_FOOTPRINT*,UINT*,UINT64*,UINT64*)=0;
+    virtual D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) = 0;
 
     virtual HRESULT CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE, const GUID&, void**) = 0;
     virtual HRESULT CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator*, ID3D12PipelineState*, const GUID&, void**) = 0;

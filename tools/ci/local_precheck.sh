@@ -667,6 +667,7 @@ for shader in $(sed -n 's/^gr2port_add_hlsl_shader([^ ]* \([^)]*\)).*/\1/p' \
 done
 CXXFLAGS+=(-I"$OUT")
 D3D12_UNITS=(
+    "src/graphics/gr2port_d3d12/allocator.cpp|-DGR2_HOST_CHECK_D3D12=1"
     "src/graphics/gr2port_d3d12/detile.cpp|-D_WIN32"
     "src/graphics/gr2port_d3d12/pipeline.cpp|-D_WIN32"
     "src/graphics/gr2port_d3d12/command.cpp|-D_WIN32"
@@ -970,6 +971,40 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  ok   GPU residency $mode layout/range/fence/twin tests"
         else
             echo "  FAIL GPU residency $mode tests";cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
+    done
+fi
+
+# D3D12MA allocator contract: non-null pAdapter/pDevice handoff (D3D12MA v3
+# returns E_INVALIDARG on null pAdapter), DEFAULT_POOLS_NOT_ZEROED -> NONE
+# fallback, ResourcePtr lifetime/teardown order, and the 1,200 MiB Xbox heap
+# ceiling. Compiles the unmodified production allocator.cpp against the D3D12MA
+# v3 validation/refcount model; allocator.cpp itself was also type-checked above
+# against the real vendored D3D12MemAlloc.h.
+if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
+    for config in xbox-host xbox-asan-ubsan desktop-host; do
+        sanitize=()
+        uwp_defs=(-DGR2_XBOX_UWP=1)
+        case "$config" in
+            *asan-ubsan)
+                sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie) ;;
+        esac
+        case "$config" in
+            desktop-*) uwp_defs=() ;;
+        esac
+        if "$CXX" -Itools/ci/d3d12ma_test_model -Itools/ci/d3d12_stub \
+                "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                -DGR2_HOST_CHECK_D3D12=1 "${uwp_defs[@]}" -DGR2_D3D12_ALLOCATOR_SELFTEST=1 \
+                -DFMT_HEADER_ONLY \
+                src/tests/d3d12_allocator_test.cpp src/graphics/gr2port_d3d12/allocator.cpp \
+                src/core/uwp_memory.cpp src/tests/selftest_log.cpp \
+                -o "$OUT/d3d12-allocator-$config" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/d3d12-allocator-$config"; then
+            echo "  ok   D3D12 allocator $config adapter/fallback/lifetime/budget tests"
+        else
+            echo "  FAIL D3D12 allocator $config tests"; cat "$OUT/err"
+            annotate_log "src/graphics/gr2port_d3d12/allocator.cpp" "$OUT/err"
             failures=$((failures + 1))
         fi
     done

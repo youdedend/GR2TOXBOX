@@ -9,48 +9,71 @@
 
 namespace Gr2Port::D3D12 {
 
-namespace {
-
-D3D12_HEAP_PROPERTIES HeapProperties(D3D12_HEAP_TYPE type) {
-    D3D12_HEAP_PROPERTIES props{};
-    props.Type = type;
-    props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    props.CreationNodeMask = 1;
-    props.VisibleNodeMask = 1;
-    return props;
-}
-
-} // namespace
-
 bool Allocator::Create(Device& device) {
+    // D3D12MA v3's CreateAllocator validates both pointers up front and returns
+    // E_INVALIDARG when either is null (D3D12MemAlloc.cpp:9315). Refuse here
+    // with a named reason rather than handing D3D12MA an invalid descriptor.
+    if (device.device == nullptr || device.adapter == nullptr) {
+        LOG_CRITICAL(Graphics,
+                     "D3D12: D3D12MA allocator requires a non-null device and DXGI adapter "
+                     "(device={}, adapter={})",
+                     device.device != nullptr, device.adapter != nullptr);
+        Blackbox::Milestone("D3D12MA allocator refused: null device or DXGI adapter");
+        return false;
+    }
+
+    d3d12ma_.Reset();
     device_ = &device;
     budget_ = Core::Xbox::EffectiveD3d12HeapBudget();
 
     allocator_desc_ = {};
     allocator_desc_.pDevice = device.device.Get();
+    // Hand D3D12MA the exact adapter the device was created from. This does NOT
+    // enumerate adapters: D3D12MA only AddRefs it, reads GetDesc(), and queries
+    // IDXGIAdapter3 for its own budget bookkeeping.
+    allocator_desc_.pAdapter = device.adapter.Get();
     allocator_desc_.PreferredBlockSize = 64_MB;
     // No FrameInUseCount: this D3D12MA (v3) dropped it from ALLOCATOR_DESC. A
     // block is free once every fence value passed to AllocateMemory has been
     // reached, which this backend drives from its own timeline fence rather than
     // from a frame counter the allocator guesses at.
     //
-    // No DXGI adapter either: the device already has one, and passing it would
-    // let D3D12MA query the adapter again on a console where that is restricted.
-    allocator_desc_.pAdapter = nullptr;
     // The default pools are not zeroed: a zeroed pool would cost a full clear on
-    // every 64 MiB block, and this backend writes every byte it reads.
+    // every 64 MiB block, and this backend writes every byte it reads. A driver
+    // that rejects D3D12_HEAP_FLAG_CREATE_NOT_ZEROED falls back to zeroed pools
+    // below rather than aborting guest startup.
     allocator_desc_.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
 
-    const D3D12MA::ALLOCATION_CALLBACKS* callbacks = nullptr;
-    HRESULT hr = D3D12MA::CreateAllocator(&allocator_desc_, &d3d12ma_);
-    (void)callbacks;
-    if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device_->device.Get());
+    D3D12MA::Allocator* created = nullptr;
+    HRESULT hr = D3D12MA::CreateAllocator(&allocator_desc_, &created);
+    if (FAILED(hr) || created == nullptr) {
+        LOG_WARNING(Graphics,
+                    "D3D12: D3D12MA creation with DEFAULT_POOLS_NOT_ZEROED failed ({}); "
+                    "retrying with ALLOCATOR_FLAG_NONE",
+                    HresultToString(hr));
+        Blackbox::Milestone(
+            "D3D12MA DEFAULT_POOLS_NOT_ZEROED failed; retrying ALLOCATOR_FLAG_NONE");
+        if (created != nullptr) {
+            created->Release();
+            created = nullptr;
+        }
+        allocator_desc_.Flags = D3D12MA::ALLOCATOR_FLAG_NONE;
+        hr = D3D12MA::CreateAllocator(&allocator_desc_, &created);
+    }
+    if (FAILED(hr) || created == nullptr) {
+        if (created != nullptr) {
+            created->Release();
+        }
+        if (IsDeviceLost(hr)) {
+            BlackboxRecordDeviceRemoved(device.device.Get());
+        }
         LOG_CRITICAL(Graphics, "D3D12: D3D12MA allocator creation failed: {}",
                      HresultToString(hr));
+        Blackbox::Milestone("D3D12MA allocator creation failed after fallback");
+        device_ = nullptr;
         return false;
     }
+    d3d12ma_.Attach(created);
 
     LOG_INFO(Graphics,
              "D3D12: allocator ready, budget {} MiB (trim at {}% and {}%, hard stop at 100%)",
@@ -60,9 +83,7 @@ bool Allocator::Create(Device& device) {
 }
 
 void Allocator::Destroy() {
-    if (d3d12ma_) {
-        d3d12ma_.Reset();
-    }
+    d3d12ma_.Reset();
     committed_.store(0, std::memory_order_relaxed);
     device_ = nullptr;
 }
@@ -85,10 +106,10 @@ void ResourcePtr::Reset() noexcept {
 }
 
 ResourcePtr Allocator::CreateResource(const D3D12_RESOURCE_DESC& desc,
-                                                 D3D12_HEAP_TYPE heap_type,
-                                                 D3D12_RESOURCE_STATES initial_state,
-                                                 const D3D12_CLEAR_VALUE* clear) {
-    if (!d3d12ma_) {
+                                      D3D12_HEAP_TYPE heap_type,
+                                      D3D12_RESOURCE_STATES initial_state,
+                                      const D3D12_CLEAR_VALUE* clear) {
+    if (!d3d12ma_ || device_ == nullptr || device_->device == nullptr) {
         return nullptr;
     }
 
@@ -129,23 +150,33 @@ ResourcePtr Allocator::CreateResource(const D3D12_RESOURCE_DESC& desc,
     alloc_desc.HeapType = heap_type;
 
     D3D12MA::Allocation* allocation = nullptr;
+    ID3D12Resource* raw = nullptr;
     // D3D12MA v3's signature: the heap properties are implied by
     // alloc_desc.HeapType, and the resource is returned through the IID.
-    HRESULT hr = d3d12ma_->CreateResource(&alloc_desc, &desc, initial_state, clear, &allocation,
-                                          __uuidof(ID3D12Resource), nullptr);
-    if (FAILED(hr) || allocation == nullptr) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device_->device.Get());
+    //
+    // Take our own reference through ppvResource. D3D12MA leaves the Allocation
+    // holding the resource's initial reference (refcount 1) and QueryInterfaces
+    // once more for ppvResource (refcount 2). Calling SetResource(nullptr)
+    // without that second reference would drop refcount 1 -> 0 and destroy the
+    // resource before returning it. ResourcePtr::Reset() then releases the two
+    // references in D3D12MA's documented order: resource first, allocation last.
+    const HRESULT hr = d3d12ma_->CreateResource(&alloc_desc, &desc, initial_state, clear,
+                                                &allocation, IID_PPV_ARGS(&raw));
+    if (FAILED(hr) || allocation == nullptr || raw == nullptr) {
+        if (raw != nullptr) {
+            raw->Release();
+        }
+        if (allocation != nullptr) {
+            allocation->Release();
+        }
+        if (IsDeviceLost(hr)) {
+            BlackboxRecordDeviceRemoved(device_->device.Get());
+        }
         refused_++;
         LOG_CRITICAL(Graphics, "D3D12: CreateResource({} KiB) failed: {}", size / 1_KB,
                      HresultToString(hr));
         return nullptr;
     }
-
-    // Break the reference cycle: the Allocation holds a reference to the
-    // resource, and the resource's handle will hold the allocation. Dropping the
-    // allocation's side is what D3D12MA's SetResource(nullptr) is for.
-    ID3D12Resource* raw = allocation->GetResource();
-    allocation->SetResource(nullptr);
 
     ResourcePtr resource;
     resource.Adopt(raw, allocation, size, &committed_);
