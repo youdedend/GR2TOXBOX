@@ -50,6 +50,7 @@ if compiler:
         return subprocess.run([compiler, *flags, *files], capture_output=quiet).returncode == 0
     compiler_label = Path(compiler).name
 app = Path('src/graphics/gr2port_d3d12/uwp/uwp_app.cpp')
+uwp_main = Path('src/graphics/gr2port_d3d12/uwp/uwp_main.cpp')
 device = Path('src/graphics/gr2port_d3d12/device.cpp').read_text()
 a = device.index('DXGI_MATRIX_3X2_F matrix{};')
 b = device.index('\n            if (FAILED(t_hr))', a)
@@ -66,14 +67,32 @@ void Check(IDXGISwapChain2* swapchain2, Gr2Port::Uwp::Display::Plan plan) {
 with tempfile.TemporaryDirectory(prefix='gr2-uwp-') as tmp:
     unit = Path(tmp) / 'matrix.cpp'
     unit.write_text(wrapper + fragment + '\n}')
-    if not check(['src/core/uwp_guest_arena.cpp', str(app), str(unit)]):
+    if not check(['src/core/uwp_guest_arena.cpp', str(app), str(uwp_main), str(unit)]):
         raise SystemExit('FAIL UWP type contracts')
+    uwp_main_text = uwp_main.read_text()
+    for needle in ('CoreApplication::Run(\n                winrt::make<GameViewSource>())',
+                   'return winrt::make<GameView>();',
+                   'auto activation = winrt::make<AppActivationFactory>();'):
+        if needle not in uwp_main_text:
+            raise SystemExit(f'FAIL: expected UWP heap factory site missing: {needle!r}')
     # Negative fixtures compile the same real source with only the broken API
     # expression restored. A weak stub accepting either spelling fails this test.
-    for name, text in [('bounds', app.read_text().replace('core_window->get_Bounds(&bounds)',
-                                                        'core_window->Bounds')),
-                       ('matrix', wrapper + fragment.replace('SetMatrixTransform(&matrix)',
-                                                             'SetMatrixTransform(matrix)') + '\n}')]:
+    negatives = [
+        ('bounds', app.read_text().replace('core_window->get_Bounds(&bounds)',
+                                           'core_window->Bounds')),
+        ('matrix', wrapper + fragment.replace('SetMatrixTransform(&matrix)',
+                                              'SetMatrixTransform(matrix)') + '\n}'),
+        ('stack_view_source', uwp_main_text.replace(
+            'CoreApplication::Run(\n                winrt::make<GameViewSource>())',
+            'CoreApplication::Run(GameViewSource{})')),
+        ('stack_view', uwp_main_text.replace(
+            'return winrt::make<GameView>();',
+            'return GameView{};')),
+        ('stack_factory', uwp_main_text.replace(
+            'auto activation = winrt::make<AppActivationFactory>();',
+            'auto activation = AppActivationFactory{};')),
+    ]
+    for name, text in negatives:
         unit.write_text(text)
         if check([str(unit)], quiet=True):
             raise SystemExit(f'FAIL: {name} negative fixture was accepted')

@@ -52,6 +52,12 @@ struct Line {
             if (used < sizeof(data) - 2) data[used++] = "0123456789abcdef"[(v >> n) & 15];
         }
     }
+    void Hex32(std::uint32_t v) noexcept {
+        Text("0x");
+        for (int n = 28; n >= 0; n -= 4) {
+            if (used < sizeof(data) - 2) data[used++] = "0123456789abcdef"[(v >> n) & 15];
+        }
+    }
     void Dec(std::uint64_t v) noexcept {
         char digits[24]; unsigned count = 0;
         do { digits[count++] = static_cast<char>('0' + v % 10); v /= 10; } while (v);
@@ -134,6 +140,9 @@ const char* ExceptionName(DWORD code) noexcept {
     case EXCEPTION_ILLEGAL_INSTRUCTION: return "ILLEGAL_INSTRUCTION";
     case EXCEPTION_STACK_OVERFLOW: return "STACK_OVERFLOW";
     case EXCEPTION_INT_DIVIDE_BY_ZERO: return "INT_DIVIDE_BY_ZERO";
+#if defined(GR2_XBOX_UWP)
+    case 0xE06D7363u: return "UNHANDLED_CPP_EXCEPTION";
+#endif
     default: return nullptr;
     }
 }
@@ -298,6 +307,28 @@ void Write(const char* text, std::size_t size, bool flush) noexcept {
     } catch (...) {}
 }
 void Milestone(const char* text) noexcept { Write(text, std::strlen(text), true); }
+void RecordHresultException(const char* stage, std::int32_t hr, const char* message) noexcept {
+    Line l;
+    l.Text("winrt_exception stage=");
+    l.Text(stage ? stage : "unknown");
+    l.Text(" hr=");
+    l.Hex32(static_cast<std::uint32_t>(hr));
+    if (message && message[0] != '\0') {
+        l.Text(" message=");
+        l.Text(message);
+    }
+    Write(l.data, l.used, true);
+}
+void RecordException(const char* stage, const char* message) noexcept {
+    Line l;
+    l.Text("cpp_exception stage=");
+    l.Text(stage ? stage : "unknown");
+    if (message && message[0] != '\0') {
+        l.Text(" message=");
+        l.Text(message);
+    }
+    Write(l.data, l.used, true);
+}
 void ProbeUsb() noexcept {
     try {
         std::lock_guard lock(log_mutex);

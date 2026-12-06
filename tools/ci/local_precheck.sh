@@ -334,6 +334,30 @@ else
     echo "  ok   src/graphics/gr2port_d3d12/uwp/uwp_app.cpp (desktop guards)"
 fi
 
+# Compile uwp_main.cpp in both desktop and GR2_XBOX_UWP configurations against
+# strict WinRT heap-implements stubs so stack-allocated winrt::implements bugs
+# (such as passing GameViewSource{} to CoreApplication::Run) fail immediately.
+if ! "$CXX" "${CXXFLAGS[@]}" -DFMT_HEADER_ONLY \
+        -fsyntax-only src/graphics/gr2port_d3d12/uwp/uwp_main.cpp 2>"$OUT/err"; then
+    echo "  FAIL src/graphics/gr2port_d3d12/uwp/uwp_main.cpp (desktop)"
+    sed 's/^/    /' "$OUT/err" | head -30
+    annotate_log "src/graphics/gr2port_d3d12/uwp/uwp_main.cpp" "$OUT/err"
+    failures=$((failures + 1))
+else
+    echo "  ok   src/graphics/gr2port_d3d12/uwp/uwp_main.cpp (desktop guards)"
+fi
+
+if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -DGR2_XBOX_UWP=1 \
+        -DWINAPI_FAMILY=WINAPI_FAMILY_APP -DFMT_HEADER_ONLY \
+        -fsyntax-only src/graphics/gr2port_d3d12/uwp/uwp_main.cpp 2>"$OUT/err"; then
+    echo "  FAIL src/graphics/gr2port_d3d12/uwp/uwp_main.cpp (GR2_XBOX_UWP)"
+    sed 's/^/    /' "$OUT/err" | head -30
+    annotate_log "src/graphics/gr2port_d3d12/uwp/uwp_main.cpp" "$OUT/err"
+    failures=$((failures + 1))
+else
+    echo "  ok   src/graphics/gr2port_d3d12/uwp/uwp_main.cpp (GR2_XBOX_UWP WinRT contracts)"
+fi
+
 # Compile the entire UI-thread picker/persistence/event loop against narrow WinRT
 # signatures and the real SDL/ImGui headers; never skip the console-only source.
 if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \

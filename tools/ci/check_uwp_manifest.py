@@ -202,6 +202,43 @@ def main():
             problems.append("<Identity> has no Publisher")
     if not re.search(r"<Applications>\s*<Application\b", raw):
         problems.append("no <Application> element; there would be nothing to launch")
+    else:
+        app_block_m = re.search(r"<Application\b[^>]*>", live, re.S)
+        if app_block_m:
+            app_block = app_block_m.group(0)
+            exe_m = re.search(r'\bExecutable="([^"]+)"', app_block)
+            ep_m = re.search(r'\bEntryPoint="([^"]+)"', app_block)
+            if not exe_m or exe_m.group(1) != "GR2port.exe":
+                problems.append(
+                    "<Application> Executable must be 'GR2port.exe' to match the "
+                    "packaged target and scripts/ci/package_msix.ps1"
+                )
+            if not ep_m:
+                problems.append("<Application> has no EntryPoint attribute")
+            else:
+                entry_point = ep_m.group(1)
+                uwp_main_path = "src/graphics/gr2port_d3d12/uwp/uwp_main.cpp"
+                uwp_def_path = "src/graphics/gr2port_d3d12/uwp/gr2port.def"
+                if os.path.exists(uwp_main_path):
+                    uwp_main_src = open(uwp_main_path, encoding="utf-8").read()
+                    if f'L"{entry_point}"' not in uwp_main_src:
+                        problems.append(
+                            f"<Application EntryPoint=\"{entry_point}\"> does not match "
+                            f"WINRT_GetActivationFactory in {uwp_main_path}"
+                        )
+                    if "wWinMain(" not in uwp_main_src:
+                        problems.append(
+                            f"{uwp_main_path} has no wWinMain entry point for WINDOWS subsystem startup"
+                        )
+                if os.path.exists(uwp_def_path):
+                    uwp_def_src = open(uwp_def_path, encoding="utf-8").read()
+                    if not re.search(
+                        r"DllGetActivationFactory\s*=\s*WINRT_GetActivationFactory",
+                        uwp_def_src,
+                    ):
+                        problems.append(
+                            f"{uwp_def_path} does not alias DllGetActivationFactory to WINRT_GetActivationFactory"
+                        )
 
     # --- extension categories -----------------------------------------------
     # Each uap:Extension/@Category must be a member of the schema's enumeration.

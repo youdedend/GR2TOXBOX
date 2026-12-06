@@ -15,6 +15,8 @@ void Initialize() noexcept;
 void RunGuarded(void (*callback)(void*), void* context);
 void Write(const char* text, std::size_t size, bool flush = false) noexcept;
 void Milestone(const char* text) noexcept;
+void RecordHresultException(const char* stage, std::int32_t hr, const char* message) noexcept;
+void RecordException(const char* stage, const char* message) noexcept;
 // Called when a user-selected game folder becomes available. Normal-thread only.
 void SetGameRoot(const wchar_t* path) noexcept;
 void ProbeUsb() noexcept;

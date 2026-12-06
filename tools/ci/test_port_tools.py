@@ -194,6 +194,73 @@ int main() {
                             'src/graphics/gr2port_d3d12/detile_layout.cpp', '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
+    @staticmethod
+    def audit_winrt_implements_sources(sources):
+        import re
+        clean_map = {}
+        implements_types = set()
+        for label, raw in sources.items():
+            no_block = re.sub(r'/\*.*?\*/', '', raw, flags=re.S)
+            no_line = re.sub(r'//[^\n]*', '', no_block)
+            cleaned = re.sub(r'L?"(?:\\.|[^"\\])*"', '""', no_line)
+            clean_map[label] = cleaned
+            for m in re.finditer(r'\bwinrt::implements\s*<\s*([A-Za-z_]\w*)\b', cleaned):
+                implements_types.add(m.group(1))
+
+        problems = []
+        for label, cleaned in clean_map.items():
+            for cls in sorted(implements_types):
+                if re.search(rf'\b{cls}\s*\{{', cleaned):
+                    problems.append(f'{label}: stack/aggregate construction {cls}{{...}} is forbidden; use winrt::make<{cls}>()')
+                if re.search(rf'\bnew\s+{cls}\b', cleaned):
+                    problems.append(f'{label}: raw new {cls} is forbidden; use winrt::make<{cls}>()')
+                if re.search(rf'\b{cls}\s+[A-Za-z_]\w*\s*(?:[;=(]|\{{)', cleaned):
+                    problems.append(f'{label}: stack/value instance of winrt::implements type {cls} is forbidden; use winrt::make<{cls}>()')
+            for m in re.finditer(r'\bCoreApplication::Run\s*\((.*?)\)\s*;', cleaned, flags=re.S):
+                arg = m.group(1).strip()
+                if 'winrt::make<' not in arg:
+                    problems.append(f'{label}: CoreApplication::Run({arg}) must pass winrt::make<...>()')
+        return implements_types, problems
+
+    def test_uwp_implements_heap_and_manifest_activation(self):
+        sources = {}
+        for ext in ('*.cpp', '*.h'):
+            for p in (ROOT / 'src').rglob(ext):
+                text = p.read_text(encoding='utf-8', errors='ignore')
+                if 'winrt::implements' in text or 'CoreApplication::Run' in text:
+                    sources[p.relative_to(ROOT).as_posix()] = text
+        found_types, problems = self.audit_winrt_implements_sources(sources)
+        self.assertEqual(found_types, {'GameView', 'GameViewSource', 'AppActivationFactory'})
+        self.assertEqual(problems, [])
+
+        # Synthetic positive + negative regression cases for the static guard.
+        _, ok = self.audit_winrt_implements_sources({
+            'ok.cpp': (
+                'struct S : winrt::implements<S, IFrameworkViewSource> {};\n'
+                'void f() { CoreApplication::Run(winrt::make<S>()); }\n'
+            ),
+        })
+        self.assertEqual(ok, [])
+        for bad_snippet in [
+            'struct S : winrt::implements<S, IFrameworkViewSource> {};\nvoid f() { CoreApplication::Run(S{}); }\n',
+            'struct S : winrt::implements<S, IFrameworkViewSource> {};\nvoid f() { S stack_obj; CoreApplication::Run(stack_obj); }\n',
+            'struct S : winrt::implements<S, IFrameworkViewSource> {};\nvoid f() { auto* p = new S(); }\n',
+        ]:
+            _, bad = self.audit_winrt_implements_sources({'bad.cpp': bad_snippet})
+            self.assertTrue(bad, bad_snippet)
+
+        manifest_res = subprocess.run(
+            ['python3', str(ROOT / 'tools/ci/check_uwp_manifest.py')],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(manifest_res.returncode, 0, manifest_res.stdout + manifest_res.stderr)
+
+        includes_res = subprocess.run(
+            ['python3', str(ROOT / 'tools/ci/check_winrt_includes.py')],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(includes_res.returncode, 0, includes_res.stdout + includes_res.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

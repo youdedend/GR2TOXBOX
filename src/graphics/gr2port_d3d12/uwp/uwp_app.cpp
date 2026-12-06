@@ -20,6 +20,9 @@
 #include "graphics/gr2port_d3d12/presenter.h"
 #include "uwp/blackbox_log.h"
 #include <atomic>
+#include <cstdint>
+#include <exception>
+#include <string>
 
 #if defined(GR2_XBOX_UWP)
 // The HDMI query. WinRT only exists on the console build; the desktop build
@@ -81,9 +84,20 @@ bool RunGame(void* core_window) {
     g_running=true;
 #if defined(GR2_XBOX_UWP)
     bool success=false;
-    try { success=ConsoleSession(); }
-    catch(const winrt::hresult_error& error) {
-        LOG_CRITICAL(Graphics,"UWP session failed: {}",winrt::to_string(error.message()));
+    try {
+        success=ConsoleSession();
+    } catch (const winrt::hresult_error& error) {
+        const std::int32_t hr = static_cast<std::int32_t>(error.code());
+        const std::string msg = winrt::to_string(error.message());
+        Blackbox::RecordHresultException("RunGame::ConsoleSession", hr, msg.c_str());
+        LOG_CRITICAL(Graphics, "UWP session failed (hr=0x{:08x}): {}",
+                     static_cast<std::uint32_t>(hr), msg);
+    } catch (const std::exception& error) {
+        Blackbox::RecordException("RunGame::ConsoleSession", error.what());
+        LOG_CRITICAL(Graphics, "UWP session failed: {}", error.what());
+    } catch (...) {
+        Blackbox::RecordException("RunGame::ConsoleSession", "unknown exception");
+        LOG_CRITICAL(Graphics, "UWP session failed: unknown exception");
     }
     Shutdown();
     return success;

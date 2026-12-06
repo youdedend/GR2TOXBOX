@@ -39,6 +39,8 @@
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/base.h>
 
+#include <cstdint>
+#include <exception>
 #include <memory>
 
 #include "common/logging/log.h"
@@ -52,61 +54,168 @@
 // decorated WinMain.
 namespace {
 
+constexpr std::wstring_view kManifestEntryPoint = L"GR2port.App";
+
+void LogWinrtError(const char* stage, const winrt::hresult_error& error) noexcept {
+    const std::int32_t hr = static_cast<std::int32_t>(error.code());
+    try {
+        const std::string msg = winrt::to_string(error.message());
+        Gr2Port::Blackbox::RecordHresultException(stage, hr, msg.c_str());
+    } catch (...) {
+        Gr2Port::Blackbox::RecordHresultException(stage, hr, "<message conversion failed>");
+    }
+}
+
 /// The one view the app has. The app model creates it through the factory below,
 /// activates it, and then blocks in Run() until the window closes.
 class GameView : public winrt::implements<GameView, winrt::Windows::ApplicationModel::Core::IFrameworkView> {
 public:
     // IFrameworkView
     void Initialize(const winrt::Windows::ApplicationModel::Core::CoreApplicationView& view) {
-        // Activated is how the console reports that the user came back from the
-        // dashboard. The game has to re-activate the core window before it can
-        // present again; the guest memory was never taken away, so nothing else
-        // has to be rebuilt.
-        view.Activated({this, &GameView::OnActivated});
+        Gr2Port::Blackbox::Milestone("UWP GameView::Initialize entered");
+        try {
+            // Activated is how the console reports that the user came back from the
+            // dashboard. The game has to re-activate the core window before it can
+            // present again; the guest memory was never taken away, so nothing else
+            // has to be rebuilt.
+            view.Activated({this, &GameView::OnActivated});
+            Gr2Port::Blackbox::Milestone("UWP GameView::Initialize subscribed to CoreApplicationView::Activated");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::Initialize", e);
+            throw;
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::Initialize", e.what());
+            throw;
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::Initialize", "unknown exception");
+            throw;
+        }
     }
 
     void SetWindow(const winrt::Windows::UI::Core::CoreWindow& window) {
+        Gr2Port::Blackbox::Milestone("UWP GameView::SetWindow entered");
         window_ = window;
-        window_.PointerCursor(nullptr);
+        // On some Windows.Xbox OS builds PointerCursor(nullptr) throws because no
+        // desktop mouse cursor resource exists; never abort boot on cursor hide.
+        try {
+            window_.PointerCursor(nullptr);
+            Gr2Port::Blackbox::Milestone("UWP GameView::SetWindow PointerCursor(nullptr) complete");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::SetWindow::PointerCursor(non-fatal)", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::PointerCursor(non-fatal)", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::PointerCursor(non-fatal)", "unknown exception");
+        }
+
         // The console's display can change (HDR on and off, a different
-        // resolution), and the swapchain has to follow it.
-        const auto display = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
-        display.DpiChanged({this, &GameView::OnDpiChanged});
+        // resolution), and the swapchain has to follow it. Guard independently so
+        // an unavailable display projection on Xbox never aborts view creation.
+        try {
+            const auto display = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
+            if (display) {
+                display.DpiChanged({this, &GameView::OnDpiChanged});
+            }
+            Gr2Port::Blackbox::Milestone("UWP GameView::SetWindow DisplayInformation ready");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::SetWindow::DisplayInformation(non-fatal)", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::DisplayInformation(non-fatal)", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::DisplayInformation(non-fatal)", "unknown exception");
+        }
+        Gr2Port::Blackbox::Milestone("UWP GameView::SetWindow complete");
     }
 
-    void Load(winrt::hstring) {
+    void Load(winrt::hstring entry_point) {
         // Nothing to load before the window exists: the emulator constructs its
         // device from the window, so the work belongs in Run().
+        try {
+            const std::string ep = winrt::to_string(entry_point);
+            std::string note = "UWP GameView::Load entered entryPoint=";
+            note += ep.empty() ? "<empty>" : ep;
+            Gr2Port::Blackbox::Milestone(note.c_str());
+        } catch (...) {
+            Gr2Port::Blackbox::Milestone("UWP GameView::Load entered");
+        }
     }
 
     void Run() {
-        // The app model pumps the core window's queue itself, so RunGame
-        // processes events per frame instead of owning a message loop the way
-        // the desktop presenter does.
-        window_.Activate();
-
+        Gr2Port::Blackbox::Milestone("UWP GameView::Run entered");
         // RunGame blocks for the whole session: it drives the frame loop and
         // returns when the game exits or the window closes, at which point the
-        // app model tears the view down through Uninitialize.
-        Gr2Port::Blackbox::RunGuarded([](void* window) {
-            Gr2Port::Uwp::RunGame(window);
-        }, winrt::get_abi(window_));
+        // app model tears the view down through Uninitialize. Keep both
+        // CoreWindow::Activate() and RunGame() inside the SEH + C++/WinRT guard.
+        Gr2Port::Blackbox::RunGuarded([](void* raw_self) {
+            auto* self = static_cast<GameView*>(raw_self);
+            try {
+                if (!self->window_) {
+                    Gr2Port::Blackbox::Milestone("UWP GameView::Run aborted: CoreWindow is null");
+                    return;
+                }
+                Gr2Port::Blackbox::Milestone("UWP GameView::Run activating CoreWindow");
+                self->window_.Activate();
+                Gr2Port::Blackbox::Milestone("UWP GameView::Run CoreWindow activated; entering RunGame");
+                Gr2Port::Uwp::RunGame(winrt::get_abi(self->window_));
+                Gr2Port::Blackbox::Milestone("UWP GameView::Run RunGame returned cleanly");
+            } catch (const winrt::hresult_error& e) {
+                LogWinrtError("GameView::Run", e);
+            } catch (const std::exception& e) {
+                Gr2Port::Blackbox::RecordException("GameView::Run", e.what());
+            } catch (...) {
+                Gr2Port::Blackbox::RecordException("GameView::Run", "unknown exception");
+            }
+        }, this);
+        Gr2Port::Blackbox::Milestone("UWP GameView::Run exiting");
     }
 
     void Uninitialize() {
-        Gr2Port::Uwp::Shutdown();
+        Gr2Port::Blackbox::Milestone("UWP GameView::Uninitialize entered");
+        try {
+            Gr2Port::Uwp::Shutdown();
+            window_ = nullptr;
+            Gr2Port::Blackbox::Milestone("UWP GameView::Uninitialize complete");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::Uninitialize", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::Uninitialize", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::Uninitialize", "unknown exception");
+        }
     }
 
 private:
     void OnActivated(const winrt::Windows::ApplicationModel::Core::CoreApplicationView&,
                      const winrt::Windows::ApplicationModel::Activation::IActivatedEventArgs&) {
         Gr2Port::Blackbox::Milestone("UWP activation callback received; activating CoreWindow");
-        window_.Activate();
+        try {
+            if (window_) {
+                window_.Activate();
+                Gr2Port::Blackbox::Milestone("UWP OnActivated CoreWindow::Activate complete");
+            } else {
+                Gr2Port::Blackbox::Milestone("UWP OnActivated deferred: CoreWindow not set yet");
+            }
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::OnActivated", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::OnActivated", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::OnActivated", "unknown exception");
+        }
     }
 
     void OnDpiChanged(const winrt::Windows::Graphics::Display::DisplayInformation&,
                       const winrt::Windows::Foundation::IInspectable&) {
-        Gr2Port::Uwp::NotifyDisplayChanged();
+        Gr2Port::Blackbox::Milestone("UWP GameView::OnDpiChanged received");
+        try {
+            Gr2Port::Uwp::NotifyDisplayChanged();
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::OnDpiChanged", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::OnDpiChanged", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::OnDpiChanged", "unknown exception");
+        }
     }
 
     winrt::Windows::UI::Core::CoreWindow window_{nullptr};
@@ -116,6 +225,7 @@ private:
 struct GameViewSource : winrt::implements<GameViewSource,
                                           winrt::Windows::ApplicationModel::Core::IFrameworkViewSource> {
     winrt::Windows::ApplicationModel::Core::IFrameworkView CreateView() {
+        Gr2Port::Blackbox::Milestone("UWP GameViewSource::CreateView creating heap GameView");
         return winrt::make<GameView>();
     }
 };
@@ -126,6 +236,8 @@ struct AppActivationFactory : winrt::implements<
                                  AppActivationFactory,
                                  winrt::Windows::Foundation::IActivationFactory> {
     winrt::Windows::Foundation::IInspectable ActivateInstance() {
+        Gr2Port::Blackbox::Milestone(
+            "UWP AppActivationFactory::ActivateInstance creating heap GameViewSource");
         return winrt::make<GameViewSource>();
     }
 };
@@ -139,13 +251,21 @@ extern "C" std::int32_t __stdcall WINRT_GetActivationFactory(void* classId,
     if (!factory)
         return static_cast<std::int32_t>(0x80004003L); // E_POINTER
     *factory = nullptr;
-    const std::wstring_view name{*reinterpret_cast<winrt::hstring*>(&classId)};
-    if (name != L"GR2port.App")
+    const std::wstring_view name{*reinterpret_cast<const winrt::hstring*>(&classId)};
+    if (name != kManifestEntryPoint)
         return winrt::hresult_class_not_available(name).to_abi();
+    Gr2Port::Blackbox::Milestone("UWP WINRT_GetActivationFactory matched GR2port.App");
     auto activation = winrt::make<AppActivationFactory>();
     *factory = winrt::detach_abi(activation);
     return 0;
+} catch (const winrt::hresult_error& e) {
+    LogWinrtError("WINRT_GetActivationFactory", e);
+    return static_cast<std::int32_t>(e.code());
+} catch (const std::exception& e) {
+    Gr2Port::Blackbox::RecordException("WINRT_GetActivationFactory", e.what());
+    return winrt::to_hresult();
 } catch (...) {
+    Gr2Port::Blackbox::RecordException("WINRT_GetActivationFactory", "unknown exception");
     return winrt::to_hresult();
 }
 
@@ -159,16 +279,54 @@ extern "C" std::int32_t __stdcall WINRT_GetActivationFactory(void* classId,
 int __stdcall wWinMain(void* /*hInstance*/, void* /*hPrevInstance*/,
                        wchar_t* /*commandLine*/, int /*showCommand*/) {
     const bool reserved = Core::Xbox::ReserveEarlyGuestArena();
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    std::int32_t apartment_hr = 0;
+    try {
+        // CoreApplication::Run expects the process entry thread in MTA (matching
+        // [MTAThread] / C++/WinRT's default init_apartment()); CoreApplication
+        // creates and dispatches GameView on its ASTA UI thread.
+        winrt::init_apartment();
+    } catch (const winrt::hresult_error& e) {
+        apartment_hr = static_cast<std::int32_t>(e.code());
+    } catch (...) {
+        apartment_hr = static_cast<std::int32_t>(0x80004005L);
+    }
     Gr2Port::Blackbox::Initialize();
     Gr2Port::Blackbox::Milestone("UWP application entry reached; opening local diagnostics");
+    if (apartment_hr != 0) {
+        Gr2Port::Blackbox::RecordHresultException(
+            "wWinMain::init_apartment(non-fatal)", apartment_hr,
+            "continuing with existing thread apartment");
+    }
     Gr2Port::Blackbox::RecordGuestArena(reinterpret_cast<void*>(Core::Xbox::EarlyGuestBase),
-                                      Core::Xbox::EarlyGuestBytes, reserved);
-    if (!reserved) return 1;
-    Gr2Port::Blackbox::RunGuarded([](void*) {
-        winrt::Windows::ApplicationModel::Core::CoreApplication::Run(GameViewSource{});
-    }, nullptr);
-    return 0;
+                                        Core::Xbox::EarlyGuestBytes, reserved);
+    if (!reserved) {
+        Gr2Port::Blackbox::Milestone("UWP wWinMain aborting: early guest arena reservation failed");
+        return 1;
+    }
+    int exit_code = 0;
+    Gr2Port::Blackbox::RunGuarded([](void* raw_exit_code) {
+        auto* rc = static_cast<int*>(raw_exit_code);
+        try {
+            // Never pass a stack-constructed winrt::implements temporary to
+            // CoreApplication::Run: COM Release() calls `delete this`, which
+            // triggers STATUS_HEAP_CORRUPTION (__fastfail) on a stack address.
+            Gr2Port::Blackbox::Milestone(
+                "UWP wWinMain invoking CoreApplication::Run(winrt::make<GameViewSource>())");
+            winrt::Windows::ApplicationModel::Core::CoreApplication::Run(
+                winrt::make<GameViewSource>());
+            Gr2Port::Blackbox::Milestone("UWP CoreApplication::Run returned cleanly");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("wWinMain::CoreApplication::Run", e);
+            *rc = 1;
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("wWinMain::CoreApplication::Run", e.what());
+            *rc = 1;
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("wWinMain::CoreApplication::Run", "unknown exception");
+            *rc = 1;
+        }
+    }, &exit_code);
+    return exit_code;
 }
 
 #else // GR2_XBOX_UWP
