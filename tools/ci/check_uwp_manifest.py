@@ -270,16 +270,17 @@ def main():
         else:
             parts = [int(p) for p in minimum.groups()]
             # A MinVersion of 10.0.x.y is the only shape that has ever been valid,
-            # and 19041 is the floor the Xbox Dev Mode documentation states.
+            # and 17763 (RS5) is the floor required by broadFileSystemAccess and
+            # NTDDI_VERSION=0x0A000006 in CMakeLists.txt.
             if parts[0] != 10 or parts[1] != 0:
                 problems.append(
                     f'MinVersion="{minimum.group(0).split(chr(34))[1]}" is not a 10.0.x.y '
                     f"OS version"
                 )
-            elif parts[2] < 19041:
+            elif parts[2] < 17763:
                 problems.append(
-                    f"MinVersion {parts[2]} is below 19041, the floor the Xbox Dev Mode "
-                    f"documentation states"
+                    f"MinVersion {parts[2]} is below 17763 (RS5), the floor required by "
+                    f"broadFileSystemAccess"
                 )
 
     # --- report --------------------------------------------------------------

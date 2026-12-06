@@ -101,6 +101,16 @@ public:
     /// Protects requested region.
     void Protect(VAddr virtual_addr, u64 size, MemoryPermission perms);
 
+    /// Controls whether unmapping a Direct physical slice saves its contents
+    /// (disabled while `MemoryManager::Free` is releasing direct memory).
+    void SetPreserveDirectOnUnmap(bool enable) noexcept;
+    void DiscardDirectBacking(PAddr phys_addr, u64 size);
+
+    /// Writes host bytes into a mapped guest virtual range even when the CPU
+    /// page protection is read-only (used on placeholder-free Xbox UWP where
+    /// there is no separate `backing_base` alias view).
+    bool WriteGuestBytes(VAddr virtual_addr, const void* data, u64 size);
+
 #if defined(GR2_XBOX_UWP)
     /// Pager operations for the sparse LocalState backing. Host failures are
     /// explicit and must not be treated as successful residency transitions.

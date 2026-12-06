@@ -998,8 +998,10 @@ set(COMMON src/common/logging/classes.cpp
            src/common/endian.h
            src/common/enum.h
            src/common/interval_set.h
-           src/common/io_file.cpp
-           src/common/io_file.h
+    src/common/io_file.cpp
+    src/common/io_file.h
+    src/common/uwp_fs.cpp
+    src/common/uwp_fs.h
            src/common/error.cpp
            src/common/error.h
            src/common/fixed_value.h

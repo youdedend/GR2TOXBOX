@@ -186,9 +186,9 @@ std::uintptr_t CreateGuestBackingSection(u64 size) noexcept {
             return 0;
         }
         // File-backed sections allocate sparse extents only as pages are touched.
-        // The section maximum allows distinct PAGE_READWRITE and
-        // PAGE_EXECUTE_READ views; neither alias is ever PAGE_EXECUTE_READWRITE.
-        HANDLE section = CreateFileMappingFromApp(file, nullptr, PAGE_EXECUTE_READWRITE,
+        // CreateFileMappingFromApp forbids PAGE_EXECUTE_READWRITE inside an
+        // AppContainer even with codeGeneration; use PAGE_READWRITE strictly.
+        HANDLE section = CreateFileMappingFromApp(file, nullptr, PAGE_READWRITE,
                                                    size, nullptr);
         CloseHandle(file); // DELETE_ON_CLOSE; the section retains the file object.
         return reinterpret_cast<std::uintptr_t>(section);
@@ -201,12 +201,13 @@ std::uintptr_t CreateGuestBackingSection(u64 size) noexcept {
 #endif
 }
 
-std::uintptr_t CreateGuestSwapFile() noexcept {
+std::uintptr_t CreateGuestSwapFile(const wchar_t* leaf_name) noexcept {
 #if defined(GR2_XBOX_UWP) && GR2_HAS_WINRT_STORAGE
     try {
         const auto local = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
         std::wstring path{local.c_str()};
-        path += L"\\gr2-guest-swap.bin";
+        path += L"\\";
+        path += (leaf_name != nullptr && leaf_name[0] != L'\0') ? leaf_name : L"gr2-guest-swap.bin";
         CREATEFILE2_EXTENDED_PARAMETERS params{};
         params.dwSize = sizeof(params);
         params.dwFileAttributes = FILE_ATTRIBUTE_TEMPORARY;
@@ -224,6 +225,7 @@ std::uintptr_t CreateGuestSwapFile() noexcept {
         return 0;
     }
 #else
+    (void)leaf_name;
     return 0;
 #endif
 }

@@ -257,7 +257,11 @@ void Initialize() noexcept {
 #else
         l.Text(" config=Debug");
 #endif
+#if defined(GR2_XBOX_UWP)
+        l.Text(" target=D3D12 FL11_0 SM6.4");
+#else
         l.Text(" target=D3D12 FL12_0 SM6.4");
+#endif
 #if defined(GR2_COMPILED_SHADER_COUNT)
         l.Text(" compiled_shaders="); l.Dec(GR2_COMPILED_SHADER_COUNT);
 #endif
@@ -272,8 +276,12 @@ void Initialize() noexcept {
             system.Dec(winrt::Windows::System::MemoryManager::AppMemoryUsageLimit());
             Write(system.data, system.used, true);
         } catch (...) { Milestone("OS/device memory query unavailable"); }
-#endif
+#else
+        // On Xbox UWP, defer D:\..Z:\ removable-drive probing until after
+        // CoreWindow::Activate() and the first swapchain Present() so wWinMain
+        // never burns activation watchdog budget probing unmounted drive letters.
         ProbeUsb();
+#endif
     }); } catch (...) { /* Logging must not prevent boot. */ }
 }
 void Write(const char* text, std::size_t size, bool flush) noexcept {

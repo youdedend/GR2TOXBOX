@@ -13,6 +13,7 @@
 #include "common/singleton.h"
 #include "common/string_util.h"
 #include "common/thread.h"
+#include "common/uwp_fs.h"
 #include "core/aerolib/aerolib.h"
 #include "core/aerolib/stubs.h"
 #include "core/devtools/widget/module_list.h"
@@ -171,7 +172,7 @@ s32 Linker::LoadModule(const std::filesystem::path& elf_name, bool is_dynamic) {
         handle = mnt->Open(as_guest, /*writable=*/false);
     }
     if (!handle) {
-        if (!std::filesystem::exists(elf_name)) {
+        if (!Common::UwpFs::Exists(elf_name)) {
             LOG_ERROR(Core_Linker, "Provided file {} does not exist", elf_name.string());
             return -1;
         }

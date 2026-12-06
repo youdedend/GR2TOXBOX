@@ -179,8 +179,14 @@ public:
 
     bool ReadSlot(std::uint64_t slot, std::uint64_t address, std::uint64_t size) override {
         const auto it = saved_protection_.find(address);
-        if (it == saved_protection_.end() || !ProtectPage(address, GuestPageRead | GuestPageWrite))
+        if (it == saved_protection_.end())
             return false;
+        if (host_ops_.commit_page) {
+            if (!host_ops_.commit_page(host_ops_.user, address))
+                return false;
+        } else if (!ProtectPage(address, GuestPageRead | GuestPageWrite)) {
+            return false;
+        }
         LARGE_INTEGER offset{};
         offset.QuadPart = static_cast<LONGLONG>(slot);
         DWORD read{};
@@ -221,8 +227,7 @@ std::unique_ptr<GuestPagePagerEngine> CreateUwpGuestPagePager(
     std::uintptr_t sparse_section, void* section_alias, std::uintptr_t swap_file,
     GuestPagePagerHostOps host_ops) {
 #if defined(GR2_XBOX_UWP)
-    if (sparse_section == 0 || section_alias == nullptr || swap_file == 0 ||
-        host_ops.unmap_page == nullptr || host_ops.protect_page == nullptr)
+    if (swap_file == 0 || host_ops.unmap_page == nullptr || host_ops.protect_page == nullptr)
         return {};
     return std::make_unique<GuestPagePagerEngine>(std::make_unique<UwpSparsePageBacking>(
         sparse_section, section_alias, swap_file, host_ops));

@@ -35,6 +35,20 @@ MemoryManager::MemoryManager() {
     RefreshVmaBounds();
     backing_write_memo_ = EmulatorSettings.IsBackingWriteMemo();
 
+#if defined(GR2_XBOX_UWP)
+    // Linker::LoadModule maps eboot.bin and PRX segments into VMAType::Flexible
+    // BEFORE SetupMemoryRegions() runs. Initialize direct and flexible physical
+    // pools to the Xbox console ceilings up front so early module mappings land
+    // inside [GuestDirectCeilingBytes, GuestDirectCeilingBytes + GuestFlexibleCeilingBytes)
+    // and match SetupMemoryRegions().
+    total_direct_size = Core::Xbox::GuestDirectCeilingBytes;
+    total_flexible_size = Core::Xbox::GuestFlexibleCeilingBytes;
+    dmem_map.clear();
+    dmem_map.emplace(0, PhysicalMemoryArea{0, total_direct_size});
+    fmem_map.clear();
+    fmem_map.emplace(total_direct_size,
+                     PhysicalMemoryArea{total_direct_size, total_flexible_size});
+#else
     // Pre-initialize direct backing
     auto total_size = ORBIS_KERNEL_TOTAL_MEM_DEV_PRO;
     s32 extra_dmem = EmulatorSettings.GetExtraDmemInMBytes();
@@ -50,9 +64,10 @@ MemoryManager::MemoryManager() {
     dmem_map.emplace(0, PhysicalMemoryArea{0, total_direct_size});
 
     // Pre-initialize flexible backing
-    total_flexible_size = ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE + extra_fmem;
+    total_flexible_size = ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE + static_cast<u64>(extra_fmem) * 1_MB;
     fmem_map.clear();
     fmem_map.emplace(total_size, PhysicalMemoryArea{total_size, total_flexible_size});
+#endif
 
     ASSERT_MSG(Libraries::Kernel::sceKernelGetCompiledSdkVersion(&sdk_version) == 0,
                "Failed to get compiled SDK version");
@@ -257,7 +272,9 @@ u32 MemoryManager::ResolveBackingSpans(VAddr virtual_addr, u64 size, BackingSpan
             if (start_in_dma >= phys->second.size) {
                 continue;
             }
-            u8* backing = impl.BackingBase() + phys->second.base + start_in_dma;
+            u8* backing = impl.BackingBase() != nullptr
+                              ? (impl.BackingBase() + phys->second.base + start_in_dma)
+                              : reinterpret_cast<u8*>(addr);
             const u64 chunk = std::min<u64>(remaining, phys->second.size - start_in_dma);
             if (num_spans == max_spans) {
                 return 0;
@@ -302,7 +319,7 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
     if (const auto observer = g_backing_observer.load(std::memory_order_acquire)) {
         observer(g_backing_observer_user.load(std::memory_order_acquire), virtual_addr, size);
     }
-    if (backing_write_memo_) {
+    if (backing_write_memo_ && impl.BackingBase() != nullptr) {
         // Per-thread chunk memo, revalidated by the map generation under the shared lock; the
         // map only mutates under the exclusive lock.
         auto& memo = tls_backing_write_memo;
@@ -339,24 +356,31 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
             }
             const u64 start_in_dma =
                 std::max<u64>(start_in_vma, phys_handle->first) - phys_handle->first;
-            u8* backing = impl.BackingBase() + phys_handle->second.base + start_in_dma;
             u64 copy_size = std::min<u64>(size, phys_handle->second.size - start_in_dma);
-            if (backing_write_memo_ && size == total) {
-                // Recorded only when the whole write sits inside this chunk:
-                // a write starting in a hole of a sparse map wraps its size.
-                const VAddr chunk_base = vma.base + phys_handle->first;
-                const VAddr chunk_end = chunk_base + phys_handle->second.size;
-                auto& memo = tls_backing_write_memo;
-                if (virtual_addr >= chunk_base && virtual_addr + total <= chunk_end) {
-                    memo.entries[memo.next] =
-                        BackingChunkMemo{vma_generation, chunk_base, chunk_end,
-                                         impl.BackingBase() + phys_handle->second.base};
-                    memo.next = (memo.next + 1) % memo.entries.size();
-                } else {
-                    ++memo.multi;
+            if (impl.BackingBase() != nullptr) {
+                u8* backing = impl.BackingBase() + phys_handle->second.base + start_in_dma;
+                if (backing_write_memo_ && size == total) {
+                    // Recorded only when the whole write sits inside this chunk:
+                    // a write starting in a hole of a sparse map wraps its size.
+                    const VAddr chunk_base = vma.base + phys_handle->first;
+                    const VAddr chunk_end = chunk_base + phys_handle->second.size;
+                    auto& memo = tls_backing_write_memo;
+                    if (virtual_addr >= chunk_base && virtual_addr + total <= chunk_end) {
+                        memo.entries[memo.next] =
+                            BackingChunkMemo{vma_generation, chunk_base, chunk_end,
+                                             impl.BackingBase() + phys_handle->second.base};
+                        memo.next = (memo.next + 1) % memo.entries.size();
+                    } else {
+                        ++memo.multi;
+                    }
+                }
+                memcpy(backing, data, copy_size);
+            } else {
+                const VAddr cur_vaddr = vma.base + phys_handle->first + start_in_dma;
+                if (!impl.WriteGuestBytes(cur_vaddr, data, copy_size)) {
+                    return false;
                 }
             }
-            memcpy(backing, data, copy_size);
             data = static_cast<const u8*>(data) + copy_size;
             size -= copy_size;
         }
@@ -521,6 +545,16 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
     // Acquire writer lock
     std::scoped_lock lk2{mutex};
 
+    struct PreserveDirectGuard {
+        AddressSpace& space;
+        explicit PreserveDirectGuard(AddressSpace& s) noexcept : space(s) {
+            space.SetPreserveDirectOnUnmap(false);
+        }
+        ~PreserveDirectGuard() {
+            space.SetPreserveDirectOnUnmap(true);
+        }
+    } preserve_guard{impl};
+
     for (const auto& [addr, size] : remove_list) {
         LOG_INFO(Kernel_Vmm, "Unmapping direct mapping {:#x} with size {:#x}", addr, size);
         UnmapMemoryImpl(addr, size);
@@ -528,6 +562,7 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
 
     // Unmap all dmem areas within this area.
     for (auto& [phys_addr, size] : free_list) {
+        impl.DiscardDirectBacking(phys_addr, size);
         // Carve a free dmem area in place of this one.
         const auto dmem_handle = CarvePhysArea(dmem_map, phys_addr, size);
         auto& new_dmem_area = dmem_handle->second;
@@ -586,7 +621,7 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
     }
 #endif
 
-    if (pool_budget <= size) {
+    if (pool_budget < size) {
         // The existing page-in path is not wired to guest demand faults, so
         // evicting a live mapping here would turn its next access into an
         // unrecoverable fault. Stop explicitly rather than silently skipping
@@ -901,7 +936,10 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
         // Non-host backends are read-only
         prot &= ~MemoryProt::CpuWrite;
     } else {
-        handle = host_file->GetFileMapping();
+        if (!file->handle ||
+            file->handle->GetMmapPolicy() == Core::FileSys::MmapPolicy::Native) {
+            handle = host_file->GetFileMapping();
+        }
 
         if (False(host_file->GetAccessMode() & Common::FS::FileAccessMode::Write) &&
             False(host_file->GetAccessMode() & Common::FS::FileAccessMode::Append)) {
@@ -1123,9 +1161,13 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
                 // Coalesce with nearby flexible memory areas.
                 MergeAdjacent(fmem_map, new_fmem_handle);
 
-                // Zero out the old memory data
-                const auto unmap_hardware_address = impl.BackingBase() + phys_addr;
-                std::memset(unmap_hardware_address, 0, size_in_dma);
+                // Zero out the old memory data (on placeholder-free Xbox UWP,
+                // impl.Unmap() MEM_DECOMMITs the pages so future commits receive
+                // fresh kernel-zeroed pages without a backing alias).
+                if (impl.BackingBase() != nullptr) {
+                    const auto unmap_hardware_address = impl.BackingBase() + phys_addr;
+                    std::memset(unmap_hardware_address, 0, size_in_dma);
+                }
 
                 // Update flexible usage
                 flexible_usage -= size_in_dma;

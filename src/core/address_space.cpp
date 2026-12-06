@@ -196,13 +196,14 @@ struct AddressSpace::Impl {
 #endif // GR2_XBOX_UWP
 
 #if defined(GR2_XBOX_UWP)
-        // Adopt the early fixed 5 GiB placeholder in-place. Releasing it here
+        // Adopt the early fixed 5 GiB reservation in-place. Releasing it here
         // would let a concurrent system allocation steal guest addresses.
         void* const early = Core::Xbox::TakeEarlyGuestArena();
         if (early) {
             const auto base = reinterpret_cast<VAddr>(early);
             regions.emplace(base, MemoryRegion{base, PAddr(-1), Core::Xbox::EarlyGuestBytes,
                                                PAGE_NOACCESS, -1, false});
+            reserved_allocations.push_back(early);
         }
 #endif
         // Determine the free address ranges we can access.
@@ -227,6 +228,19 @@ struct AddressSpace::Impl {
             // Restrict region size to avoid overly fragmenting the virtual memory space.
             if (info.State == MEM_FREE && info.RegionSize > 0x1000000) {
                 VAddr addr = Common::AlignUp(reinterpret_cast<VAddr>(info.BaseAddress), alignment);
+#if defined(GR2_XBOX_UWP)
+                // Keep a 64 KiB guard before EarlyGuestBase so distinct MEM_RESERVE
+                // allocations never touch edge-to-edge and coalesce across AllocationBase
+                // boundaries in GetUsableRegions() or CoalesceFreeRegions().
+                if (early && addr < Core::Xbox::EarlyGuestBase &&
+                    addr + size >= Core::Xbox::EarlyGuestBase) {
+                    const u64 max_before_early = Core::Xbox::EarlyGuestBase - alignment - addr;
+                    size = std::min(size, Common::AlignDown(max_before_early, alignment));
+                }
+                if (size <= 0x1000000) {
+                    continue;
+                }
+#endif
                 regions.emplace(addr,
                                 MemoryRegion{addr, PAddr(-1), size, PAGE_NOACCESS, -1, false});
             }
@@ -236,13 +250,22 @@ struct AddressSpace::Impl {
         for (auto region : regions) {
 #if defined(GR2_XBOX_UWP)
             if (early && region.second.base == Core::Xbox::EarlyGuestBase) continue;
-#endif
+            // Placeholder-free reservation: 0 bytes committed at startup, sub-ranges
+            // committed/decommitted directly via VirtualAllocFromApp / VirtualFree.
+            auto addr = static_cast<u8*>(WinCompat::VirtualAllocCompat(
+                reinterpret_cast<PVOID>(region.second.base), region.second.size,
+                MEM_RESERVE, PAGE_NOACCESS));
+            ASSERT_MSG(addr, "Unable to reserve virtual address space: {}",
+                       Common::GetLastErrorMsg());
+            reserved_allocations.push_back(addr);
+#else
             auto addr = static_cast<u8*>(WinCompat::VirtualAlloc2Compat(
                 process, reinterpret_cast<PVOID>(region.second.base), region.second.size,
                 MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, NULL, 0));
             // All marked regions should reserve fine since they're free.
             ASSERT_MSG(addr, "Unable to reserve virtual address space: {}",
                        Common::GetLastErrorMsg());
+#endif
         }
 
         // Set these constants to ensure code relying on them works.
@@ -254,35 +277,38 @@ struct AddressSpace::Impl {
         user_base = reinterpret_cast<u8*>(USER_MIN);
         user_size = supported_user_max - USER_MIN - 1;
 
+#if defined(GR2_XBOX_UWP)
+        // Placeholder-free Xbox UWP architecture:
+        // Do NOT create or map a 3.2 GiB backing section view at startup (which
+        // would eagerly consume the 5,120 MiB Game Mode pool and force dual-view
+        // placeholder splitting). Guest pages are committed on demand directly at
+        // their guest virtual addresses (0 MiB initial commit) and decommitted on
+        // unmap. Unmapped Direct slices are preserved in a 0-byte sparse file.
+        backing_handle = nullptr;
+        backing_base = nullptr;
 
-        // Desktop backing may grow with config options. On Xbox the backing is
-        // already the fixed console ceiling; SetupMemoryRegions clamps those
-        // options before publishing guest regions, so do not enlarge it here.
-#if !defined(GR2_XBOX_UWP)
+        direct_backing_file = reinterpret_cast<HANDLE>(
+            Core::Xbox::CreateGuestSwapFile(L"gr2-guest-dmem-swap.bin"));
+        const HANDLE pager_swap_file = reinterpret_cast<HANDLE>(
+            Core::Xbox::CreateGuestSwapFile(L"gr2-guest-swap.bin"));
+        ASSERT_MSG(pager_swap_file && pager_swap_file != INVALID_HANDLE_VALUE,
+                   "Unable to create the sparse LocalState guest swap file: {}",
+                   Common::GetLastErrorMsg());
+        guest_page_pager = Core::Xbox::CreateUwpGuestPagePager(
+            0, nullptr, reinterpret_cast<std::uintptr_t>(pager_swap_file),
+            {this, &Impl::PagerUnmapPage, &Impl::PagerProtectPage, &Impl::PagerCommitPage});
+        ASSERT_MSG(guest_page_pager,
+                   "Unable to initialize the UWP guest pager with real backing and host operations");
+#else
         BackingSize += EmulatorSettings.GetExtraDmemInMBytes() * 1_MB +
                        EmulatorSettings.GetExtraFmemInMBytes() * 1_MB;
-#endif
 
-        // Allocate backing file that represents the total physical memory.
-        //
-        // PAGE_READWRITE, never PAGE_EXECUTE_READWRITE: the backing section holds
-        // guest data and the *writable* copy of guest code. Execute permission is
-        // granted per-view by Core::Wx once a range is populated and sealed, so
-        // the section itself never has to be executable (and an AppContainer
-        // would refuse it if it were). The backing file is not fully committed
-        // here either: pages are committed as the guest faults them in, which is
-        // what keeps the process inside the Xbox budget.
-#if defined(GR2_XBOX_UWP)
-        backing_handle = reinterpret_cast<HANDLE>(
-            Core::Xbox::CreateGuestBackingSection(BackingSize));
-#else
         backing_handle = WinCompat::CreateFileMapping2Compat(INVALID_HANDLE_VALUE, nullptr,
                                                               FILE_MAP_ALL_ACCESS,
                                                               PAGE_READWRITE, SEC_COMMIT,
                                                               BackingSize);
-#endif
         ASSERT_MSG(backing_handle,
-                   "Unable to create sparse LocalState guest backing section ({}): {}",
+                   "Unable to create guest backing section ({}): {}",
                    BackingSize, Common::GetLastErrorMsg());
         // Allocate a virtual memory for the backing file map as placeholder
         backing_base = static_cast<u8*>(WinCompat::VirtualAlloc2Compat(process, nullptr, BackingSize,
@@ -295,25 +321,15 @@ struct AddressSpace::Impl {
             WinCompat::MapViewOfFile3Compat(backing_handle, process, backing_base, 0, BackingSize,
                                   MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
         ASSERT_MSG(ret == backing_base, "{}", Common::GetLastErrorMsg());
-#if defined(GR2_XBOX_UWP)
-        const HANDLE pager_swap_file = reinterpret_cast<HANDLE>(Core::Xbox::CreateGuestSwapFile());
-        ASSERT_MSG(pager_swap_file && pager_swap_file != INVALID_HANDLE_VALUE,
-                   "Unable to create the sparse LocalState guest swap file: {}",
-                   Common::GetLastErrorMsg());
-        guest_page_pager = Core::Xbox::CreateUwpGuestPagePager(
-            reinterpret_cast<std::uintptr_t>(backing_handle), backing_base,
-            reinterpret_cast<std::uintptr_t>(pager_swap_file),
-            {this, &Impl::PagerUnmapPage, &Impl::PagerProtectPage});
-        ASSERT_MSG(guest_page_pager,
-                   "Unable to initialize the UWP guest pager with real backing and host operations");
 #endif
     }
 
 #if defined(GR2_XBOX_UWP)
     static bool PagerUnmapPage(void* user, std::uint64_t address) {
         auto& self = *static_cast<Impl*>(user);
-        const bool ok = VirtualFreeEx(self.process, reinterpret_cast<void*>(address),
-                                      Core::Xbox::GuestPagerPageSize, MEM_DECOMMIT) != FALSE;
+        const bool ok = WinCompat::VirtualFreeCompat(
+            self.process, reinterpret_cast<void*>(address), Core::Xbox::GuestPagerPageSize,
+            MEM_DECOMMIT);
         if (ok) {
             LOG_INFO(Core, "Guest pager unmap hook at {:#x}: MEM_DECOMMIT succeeded", address);
         } else {
@@ -321,6 +337,14 @@ struct AddressSpace::Impl {
                       address, Common::GetLastErrorMsg());
         }
         return ok;
+    }
+
+    static bool PagerCommitPage(void* user, std::uint64_t address) {
+        (void)user;
+        void* const committed = WinCompat::VirtualAllocCompat(
+            reinterpret_cast<void*>(address), Core::Xbox::GuestPagerPageSize, MEM_COMMIT,
+            PAGE_READWRITE);
+        return committed != nullptr;
     }
 
     static bool PagerProtectPage(void* user, std::uint64_t address, std::uint32_t mode) {
@@ -354,6 +378,16 @@ struct AddressSpace::Impl {
 #endif
 
     ~Impl() {
+#if defined(GR2_XBOX_UWP)
+        for (void* alloc_base : reserved_allocations) {
+            if (alloc_base != nullptr) {
+                WinCompat::VirtualFreeCompat(process, alloc_base, 0, MEM_RELEASE);
+            }
+        }
+        if (direct_backing_file && direct_backing_file != INVALID_HANDLE_VALUE) {
+            CloseHandle(direct_backing_file);
+        }
+#else
         if (virtual_base) {
             if (!VirtualFree(virtual_base, 0, MEM_RELEASE)) {
                 LOG_CRITICAL(Core, "Failed to free virtual memory");
@@ -367,15 +401,16 @@ struct AddressSpace::Impl {
                 LOG_CRITICAL(Core, "Failed to free backing memory");
             }
         }
-        if (!CloseHandle(backing_handle)) {
+        if (backing_handle && !CloseHandle(backing_handle)) {
             LOG_CRITICAL(Core, "Failed to free backing memory file handle");
         }
+#endif
     }
 
     bool ProtectCodeBackingAlias(const MemoryRegion& region, VAddr guest_addr, u64 size,
                                  bool executable) {
 #if defined(GR2_XBOX_UWP)
-        if (region.exec_capable && region.phys_base != -1 && size != 0) {
+        if (backing_base != nullptr && region.exec_capable && region.phys_base != -1 && size != 0) {
             const u64 physical = region.phys_base + (guest_addr - region.base);
             DWORD old_protect{};
             const ULONG alias_protect = executable ? PAGE_READONLY : PAGE_READWRITE;
@@ -394,6 +429,83 @@ struct AddressSpace::Impl {
 #endif
         return true;
     }
+
+#if defined(GR2_XBOX_UWP)
+    void SaveDirectSliceLocked(PAddr phys_addr, VAddr virtual_addr, u64 size, ULONG cur_prot) {
+        if (!preserve_direct_on_unmap.load(std::memory_order_acquire) ||
+            direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
+            phys_addr >= Core::Xbox::GuestDirectCeilingBytes || size == 0) {
+            return;
+        }
+        const u64 clamped_end =
+            std::min<u64>(phys_addr + size, Core::Xbox::GuestDirectCeilingBytes);
+        u64 remaining = clamped_end - phys_addr;
+        if (cur_prot == PAGE_NOACCESS) {
+            DWORD old_prot{};
+            WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(virtual_addr), remaining,
+                                            PAGE_READONLY, &old_prot);
+        }
+        LARGE_INTEGER offset{};
+        offset.QuadPart = static_cast<LONGLONG>(phys_addr);
+        if (!SetFilePointerEx(direct_backing_file, offset, nullptr, FILE_BEGIN)) {
+            return;
+        }
+        const auto* src = reinterpret_cast<const u8*>(virtual_addr);
+        while (remaining > 0) {
+            const DWORD chunk = static_cast<DWORD>(std::min<u64>(remaining, 64_MB));
+            DWORD written = 0;
+            if (!WriteFile(direct_backing_file, src, chunk, &written, nullptr) ||
+                written != chunk) {
+                return;
+            }
+            src += chunk;
+            remaining -= chunk;
+        }
+        saved_direct_extents.insert(
+            boost::icl::interval<PAddr>::right_open(phys_addr, clamped_end));
+    }
+
+    void RestoreDirectSlicesLocked(PAddr phys_addr, void* dst_ptr, u64 size) {
+        if (direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
+            phys_addr >= Core::Xbox::GuestDirectCeilingBytes || size == 0 ||
+            saved_direct_extents.empty()) {
+            return;
+        }
+        const u64 clamped_end =
+            std::min<u64>(phys_addr + size, Core::Xbox::GuestDirectCeilingBytes);
+        const auto query = boost::icl::interval<PAddr>::right_open(phys_addr, clamped_end);
+        const auto overlap = saved_direct_extents & query;
+        auto* dst_base = static_cast<u8*>(dst_ptr);
+        for (const auto& seg : overlap) {
+            const PAddr seg_begin = seg.lower();
+            u64 remaining = seg.upper() - seg_begin;
+            u8* dst = dst_base + (seg_begin - phys_addr);
+            LARGE_INTEGER offset{};
+            offset.QuadPart = static_cast<LONGLONG>(seg_begin);
+            if (!SetFilePointerEx(direct_backing_file, offset, nullptr, FILE_BEGIN)) {
+                continue;
+            }
+            while (remaining > 0) {
+                const DWORD chunk = static_cast<DWORD>(std::min<u64>(remaining, 64_MB));
+                DWORD got = 0;
+                if (!ReadFile(direct_backing_file, dst, chunk, &got, nullptr) || got == 0) {
+                    break;
+                }
+                dst += got;
+                remaining -= got;
+            }
+        }
+    }
+
+    void DiscardDirectBacking(PAddr phys_addr, u64 size) {
+        if (size == 0) {
+            return;
+        }
+        std::scoped_lock lk{mutex};
+        saved_direct_extents.erase(
+            boost::icl::interval<PAddr>::right_open(phys_addr, phys_addr + size));
+    }
+#endif
 
     [[noreturn]] void GuestMappingFailure(VAddr address, u64 size) {
         const DWORD error = GetLastError();
@@ -417,13 +529,45 @@ struct AddressSpace::Impl {
         ULONG prot = region->prot;
         s32 fd = region->fd;
 
-        void* ptr = nullptr;
 #if defined(GR2_XBOX_UWP)
-        if (phys_addr != -1 && region->exec_capable) {
-            const bool execute_view = prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ;
-            ProtectCodeBackingAlias(*region, virtual_addr, size, execute_view);
+        (void)protections;
+        // Placeholder-free commit: always commit PAGE_READWRITE first (strict W^X
+        // forbids RWX), populate if needed, then tighten protection.
+        void* ptr = WinCompat::VirtualAllocCompat(reinterpret_cast<PVOID>(virtual_addr), size,
+                                                  MEM_COMMIT, PAGE_READWRITE);
+        if (!ptr) {
+            GuestMappingFailure(virtual_addr, size);
         }
-#endif
+        if (fd != -1 && phys_addr != -1) {
+            HANDLE file_handle = reinterpret_cast<HANDLE>(static_cast<intptr_t>(fd));
+            u64 remaining = size;
+            u64 cur_off = phys_addr;
+            auto* dst = static_cast<u8*>(ptr);
+            while (remaining > 0) {
+                OVERLAPPED ov{};
+                ov.Offset = static_cast<DWORD>(cur_off & 0xffffffffull);
+                ov.OffsetHigh = static_cast<DWORD>((cur_off >> 32) & 0xffffffffull);
+                const DWORD chunk = static_cast<DWORD>(std::min<u64>(remaining, 64_MB));
+                DWORD got = 0;
+                if (!ReadFile(file_handle, dst, chunk, &got, &ov) || got == 0) {
+                    break;
+                }
+                dst += got;
+                cur_off += got;
+                remaining -= got;
+            }
+        } else if (fd == -1 && phys_addr != -1 && phys_addr < Core::Xbox::GuestDirectCeilingBytes) {
+            RestoreDirectSlicesLocked(phys_addr, ptr, size);
+        }
+        if (prot != PAGE_READWRITE) {
+            DWORD old_flags{};
+            const bool ret = WinCompat::VirtualProtectCompat(ptr, size, prot, &old_flags);
+            ASSERT_MSG(ret, "VirtualProtectFromApp failed at {:#x}, size {:#x}: {}", virtual_addr,
+                       size, Common::GetLastErrorMsg());
+        }
+        return ptr;
+#else
+        void* ptr = nullptr;
         if (phys_addr != -1) {
             HANDLE backing = fd != -1 ? reinterpret_cast<HANDLE>(fd) : backing_handle;
             if (fd != -1 && prot == PAGE_READONLY) {
@@ -484,16 +628,12 @@ struct AddressSpace::Impl {
                 continue;
             }
             DWORD old_flags{};
-#if defined(GR2_XBOX_UWP)
-            const bool execute_view = info.Protect == PAGE_EXECUTE ||
-                                      info.Protect == PAGE_EXECUTE_READ;
-            ProtectCodeBackingAlias(*region, begin, end - begin, execute_view);
-#endif
             const bool ret =
                 WinCompat::VirtualProtectCompat(LPVOID(begin), end - begin, info.Protect, &old_flags);
             ASSERT_MSG(ret, "VirtualProtectEx failed. {}", Common::GetLastErrorMsg());
         }
         return ptr;
+#endif
     }
 
     std::vector<MEMORY_BASIC_INFORMATION> QueryProtections(const MemoryRegion& region,
@@ -524,6 +664,15 @@ struct AddressSpace::Impl {
         ULONG prot = region->prot;
         s32 fd = region->fd;
 
+#if defined(GR2_XBOX_UWP)
+        if (fd == -1 && phys_base != -1 && phys_base < Core::Xbox::GuestDirectCeilingBytes) {
+            SaveDirectSliceLocked(phys_base, virtual_addr, size, prot);
+        }
+        const bool ret = WinCompat::VirtualFreeCompat(process, reinterpret_cast<PVOID>(virtual_addr),
+                                                      size, MEM_DECOMMIT);
+        ASSERT_MSG(ret, "MEM_DECOMMIT on virtual_addr {:#x}, size {:#x} failed: {}", virtual_addr,
+                   size, Common::GetLastErrorMsg());
+#else
         bool ret = false;
         if ((fd != -1 && prot != PAGE_READONLY) || (fd == -1 && phys_base != -1)) {
             ret = UnmapViewOfFile2(process, reinterpret_cast<PVOID>(virtual_addr),
@@ -534,17 +683,6 @@ struct AddressSpace::Impl {
         }
         ASSERT_MSG(ret, "Unmap on virtual_addr {:#x}, size {:#x} failed: {}", virtual_addr, size,
                    Common::GetLastErrorMsg());
-#if defined(GR2_XBOX_UWP)
-        // Drop an executable alias before restoring write access to its shared
-        // writable section alias.
-        if (region->exec_capable && phys_base != -1) {
-            DWORD old_protect{};
-            if (!WinCompat::VirtualProtectCompat(backing_base + phys_base, size,
-                                                  PAGE_READWRITE, &old_protect)) {
-                UNREACHABLE_MSG("Failed to restore guest writable alias at {:#x}: {}",
-                                virtual_addr, Common::GetLastErrorMsg());
-            }
-        }
 #endif
     }
 
@@ -557,6 +695,37 @@ struct AddressSpace::Impl {
         ASSERT_MSG(it->second.base + it->second.size >= virtual_addr + size,
                    "Cannot fit region into one placeholder");
 
+#if defined(GR2_XBOX_UWP)
+        // Placeholder-free Xbox UWP: MEM_RESERVE ranges allow committing,
+        // protecting, and decommitting arbitrary page-aligned sub-ranges in
+        // place without unmapping or splitting OS placeholders.
+        if (it->second.base != virtual_addr) {
+            auto& region = it->second;
+            const u64 base_offset = virtual_addr - region.base;
+            const u64 next_region_size = region.size - base_offset;
+            const PAddr next_region_phys_base =
+                (region.is_mapped && region.phys_base != -1) ? (region.phys_base + base_offset)
+                                                             : PAddr(-1);
+            region.size = base_offset;
+            it = regions.emplace_hint(std::next(it), virtual_addr,
+                                      MemoryRegion{virtual_addr, next_region_phys_base,
+                                                   next_region_size, region.prot, region.fd,
+                                                   region.is_mapped, region.exec_capable});
+        }
+        if (it->second.size != size) {
+            auto& region = it->second;
+            const VAddr next_region_addr = region.base + size;
+            const u64 next_region_size = region.size - size;
+            const PAddr next_region_phys_base =
+                (region.is_mapped && region.phys_base != -1) ? (region.phys_base + size)
+                                                             : PAddr(-1);
+            region.size = size;
+            regions.emplace_hint(std::next(it), next_region_addr,
+                                 MemoryRegion{next_region_addr, next_region_phys_base,
+                                              next_region_size, region.prot, region.fd,
+                                              region.is_mapped, region.exec_capable});
+        }
+#else
         // If the region is mapped, we need to unmap first before we can modify the placeholders.
         std::vector<MEMORY_BASIC_INFORMATION> protections;
         if (it->second.is_mapped) {
@@ -634,6 +803,7 @@ struct AddressSpace::Impl {
         if (it->second.is_mapped) {
             MapRegion(&it->second);
         }
+#endif
     }
 
     void* Map(VAddr virtual_addr, PAddr phys_addr, u64 size, ULONG prot, s32 fd = -1,
@@ -699,12 +869,19 @@ struct AddressSpace::Impl {
         }
 
         // If there are placeholders to coalesce, then coalesce them.
+#if !defined(GR2_XBOX_UWP)
         if (can_coalesce) {
             if (!VirtualFreeEx(process, LPVOID(it->first), it->second.size,
                                MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)) {
                 UNREACHABLE_MSG("Region coalescing failed: {}", Common::GetLastErrorMsg());
             }
         }
+#else
+        (void)can_coalesce;
+        // Placeholder-free Xbox UWP: avoid crossing initial MEM_RESERVE boundaries
+        // during coalescing so every region remains within one VirtualAllocFromApp
+        // reservation.
+#endif
     }
 
     VAddr Unmap(VAddr virtual_addr, u64* size) {
@@ -760,7 +937,7 @@ struct AddressSpace::Impl {
         VAddr current = virtual_addr;
         while (current < end) {
             if (it == regions.end() || it->second.base > current || !it->second.is_mapped ||
-                !it->second.exec_capable || it->second.phys_base == -1) return false;
+                !it->second.exec_capable) return false;
             current = std::min(end, it->second.base + it->second.size);
             ++it;
         }
@@ -812,19 +989,16 @@ struct AddressSpace::Impl {
         const VAddr virtual_end = virtual_addr + size;
         auto it = --regions.upper_bound(virtual_addr);
         ASSERT_MSG(it != regions.end(), "addr {:#x} out of bounds", virtual_addr);
-        for (; it->first < virtual_end; it++) {
+        for (; it != regions.end() && it->first < virtual_end; it++) {
             if (!it->second.is_mapped) {
                 continue;
             }
-            const auto& region = it->second;
+            auto& region = it->second;
             const u64 range_addr = std::max(region.base, virtual_addr);
             const u64 range_size = std::min(region.base + region.size, virtual_end) - range_addr;
             DWORD old_flags{};
 #if defined(GR2_XBOX_UWP)
-            if (region.exec_capable && region.phys_base != -1) {
-                // Remove both possible permissions from the guest view first;
-                // then switch the backing alias, and finally grant the requested
-                // guest permission. This keeps every individual view W^X-safe.
+            if (backing_base != nullptr && region.exec_capable && region.phys_base != -1) {
                 if (!WinCompat::VirtualProtectCompat(LPVOID(range_addr), range_size,
                                                       PAGE_READONLY, &old_flags)) {
                     UNREACHABLE_MSG("Failed to quiesce executable guest view at {:#x}: {}",
@@ -840,7 +1014,72 @@ struct AddressSpace::Impl {
                     "{:#x}, error {}",
                     virtual_addr, size, Common::GetLastErrorMsg());
             }
+            if (range_addr == region.base && range_size == region.size) {
+                region.prot = new_flags;
+            }
         }
+    }
+
+    bool WriteGuestBytes(VAddr virtual_addr, const void* data, u64 size) {
+        if (size == 0) {
+            return true;
+        }
+        if (data == nullptr || virtual_addr > UINT64_MAX - size) {
+            return false;
+        }
+        std::scoped_lock lk{mutex};
+        const VAddr end = virtual_addr + size;
+        auto it = regions.upper_bound(virtual_addr);
+        if (it == regions.begin()) {
+            return false;
+        }
+        --it;
+        const auto* src = static_cast<const u8*>(data);
+        VAddr cur = virtual_addr;
+        while (cur < end) {
+            if (it == regions.end() || !it->second.is_mapped || it->second.base > cur) {
+                return false;
+            }
+            const VAddr chunk_end = std::min(end, it->second.base + it->second.size);
+            const u64 chunk_len = chunk_end - cur;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!WinCompat::VirtualQueryCompat(process, reinterpret_cast<LPCVOID>(cur), &mbi,
+                                               sizeof(mbi))) {
+                return false;
+            }
+            const bool writable = mbi.Protect == PAGE_READWRITE ||
+                                  mbi.Protect == PAGE_WRITECOPY ||
+                                  mbi.Protect == PAGE_EXECUTE_READWRITE ||
+                                  mbi.Protect == PAGE_EXECUTE_WRITECOPY;
+            if (writable) {
+                std::memcpy(reinterpret_cast<void*>(cur), src, chunk_len);
+            } else {
+                const VAddr page_begin = Common::AlignDown(cur, 4_KB);
+                const VAddr page_end = Common::AlignUp(chunk_end, 4_KB);
+                DWORD old_prot{};
+                if (!WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(page_begin),
+                                                     page_end - page_begin, PAGE_READWRITE,
+                                                     &old_prot)) {
+                    return false;
+                }
+                std::memcpy(reinterpret_cast<void*>(cur), src, chunk_len);
+                DWORD dummy{};
+                if (!WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(page_begin),
+                                                     page_end - page_begin, old_prot, &dummy)) {
+                    return false;
+                }
+                if (old_prot == PAGE_EXECUTE || old_prot == PAGE_EXECUTE_READ) {
+                    Core::Wx::FlushInstructionCacheRange(reinterpret_cast<void*>(page_begin),
+                                                         page_end - page_begin);
+                }
+            }
+            src += chunk_len;
+            cur = chunk_end;
+            if (cur >= it->second.base + it->second.size) {
+                ++it;
+            }
+        }
+        return true;
     }
 
     boost::icl::interval_set<VAddr> GetUsableRegions() {
@@ -855,6 +1094,10 @@ struct AddressSpace::Impl {
     HANDLE process{};
     HANDLE backing_handle{};
 #if defined(GR2_XBOX_UWP)
+    std::vector<void*> reserved_allocations;
+    HANDLE direct_backing_file{INVALID_HANDLE_VALUE};
+    boost::icl::interval_set<PAddr> saved_direct_extents;
+    std::atomic<bool> preserve_direct_on_unmap{true};
     std::unique_ptr<Core::Xbox::GuestPagePager> guest_page_pager;
 #endif
     u8* backing_base{};
@@ -1097,7 +1340,8 @@ void* AddressSpace::Map(VAddr virtual_addr, u64 size, PAddr phys_addr, bool is_e
         const u64 base_page = virtual_addr >> Traits::PAGE_BITS;
         for (u64 offset = 0; offset < size; offset += 16_KB) {
             backing_pages[base_page + (offset >> Traits::PAGE_BITS)] =
-                backing_base + phys_addr + offset;
+                backing_base != nullptr ? (backing_base + phys_addr + offset)
+                                        : reinterpret_cast<u8*>(virtual_addr + offset);
         }
     }
 #if ARCH_X86_64
@@ -1211,6 +1455,38 @@ Core::Xbox::GuestPagePager& AddressSpace::GuestPager() noexcept {
     return *impl->guest_page_pager;
 }
 #endif
+
+void AddressSpace::SetPreserveDirectOnUnmap(bool enable) noexcept {
+#if defined(GR2_XBOX_UWP)
+    impl->preserve_direct_on_unmap.store(enable, std::memory_order_release);
+#else
+    (void)enable;
+#endif
+}
+
+void AddressSpace::DiscardDirectBacking(PAddr phys_addr, u64 size) {
+#if defined(GR2_XBOX_UWP)
+    impl->DiscardDirectBacking(phys_addr, size);
+#else
+    (void)phys_addr;
+    (void)size;
+#endif
+}
+
+bool AddressSpace::WriteGuestBytes(VAddr virtual_addr, const void* data, u64 size) {
+#ifdef _WIN32
+    return impl->WriteGuestBytes(virtual_addr, data, size);
+#else
+    if (size == 0) {
+        return true;
+    }
+    if (data == nullptr) {
+        return false;
+    }
+    std::memcpy(reinterpret_cast<void*>(virtual_addr), data, size);
+    return true;
+#endif
+}
 
 bool AddressSpace::IsGuestCodeMapping(VAddr virtual_addr, u64 size) {
 #if defined(_WIN32) && defined(GR2_XBOX_UWP)

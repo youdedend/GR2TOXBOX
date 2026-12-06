@@ -93,30 +93,55 @@ void HostFile::Stat(FileStat& out) {
     out = info ? MakeFileStat(*info, m_inode) : FileStat{};
 }
 
+bool HostFile::Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileMapContext& ctx) {
+#if defined(GR2_XBOX_UWP)
+    if (!m_file.IsOpen()) {
+        return false;
+    }
+    ctx.map_anonymous(addr, size);
+    const s64 saved_pos = m_file.Tell();
+    u64 remaining = size;
+    u8* dst = addr;
+    if (m_file.Seek(static_cast<s64>(offset), Common::FS::SeekOrigin::SetOrigin)) {
+        while (remaining > 0) {
+            const size_t got = m_file.ReadRaw<u8>(dst, remaining);
+            if (got == 0) {
+                break;
+            }
+            dst += got;
+            remaining -= got;
+        }
+    }
+    if (remaining > 0) {
+        std::memset(dst, 0, remaining);
+    }
+    if (saved_pos >= 0) {
+        m_file.Seek(saved_pos, Common::FS::SeekOrigin::SetOrigin);
+    }
+    ctx.protect(addr, size, raw_prot);
+    return true;
+#else
+    return IFile::Map(addr, size, offset, raw_prot, ctx);
+#endif
+}
+
 HostDirectory::HostDirectory(const std::filesystem::path& root) : m_root(root) {
-    std::error_code ec;
-    m_it = std::filesystem::directory_iterator(m_root, ec);
-    m_end = std::filesystem::directory_iterator{};
+    Common::UwpFs::ListDirectory(m_root, m_entries);
 }
 
 bool HostDirectory::Next(DirEntry& out) {
-    if (m_it == m_end) {
+    if (m_index >= m_entries.size()) {
         return false;
     }
-
-    const auto& entry = *m_it;
-    std::error_code ec;
-    out.name = entry.path().filename().string();
-    out.is_directory = entry.is_directory(ec);
-    out.size = out.is_directory ? 0 : entry.file_size(ec);
-
-    ++m_it;
+    const auto& entry = m_entries[m_index++];
+    out.name = entry.name;
+    out.is_directory = entry.is_directory;
+    out.size = entry.size;
     return true;
 }
 
 void HostDirectory::Rewind() {
-    std::error_code ec;
-    m_it = std::filesystem::directory_iterator(m_root, ec);
+    m_index = 0;
 }
 
 HostFsBackend::HostFsBackend(std::filesystem::path root, bool read_only)
@@ -131,8 +156,7 @@ std::filesystem::path HostFsBackend::Resolve(std::string_view rel_path) const {
     if constexpr (!NeedsCaseInsensitiveSearch) {
         return direct;
     } else {
-        std::error_code ec;
-        if (std::filesystem::exists(direct, ec)) {
+        if (Common::UwpFs::Exists(direct)) {
             return direct;
         }
         return ResolveCaseInsensitive(rel_path).value_or(std::move(direct));
@@ -145,7 +169,6 @@ std::optional<std::filesystem::path> HostFsBackend::ResolveCaseInsensitive(
 
     std::filesystem::path current = m_root;
     std::string prefix;
-    std::error_code ec;
 
     for (const auto& part : std::filesystem::path(rel_path)) {
         const std::string part_str = part.string();
@@ -163,7 +186,7 @@ std::optional<std::filesystem::path> HostFsBackend::ResolveCaseInsensitive(
         }
 
         if (std::filesystem::path candidate = current / part_str;
-            std::filesystem::exists(candidate, ec)) {
+            Common::UwpFs::Exists(candidate)) {
             current = std::move(candidate);
             m_case_cache.emplace(prefix, current);
             continue;
@@ -171,15 +194,17 @@ std::optional<std::filesystem::path> HostFsBackend::ResolveCaseInsensitive(
 
         const std::string part_low = Common::ToLower(part_str);
         bool found = false;
-        for (const auto& entry : std::filesystem::directory_iterator(current, ec)) {
-            const auto name = entry.path().filename();
-            if (Common::ToLower(name.string()) != part_low) {
-                continue;
+        std::vector<Common::UwpFs::DirItem> items;
+        if (Common::UwpFs::ListDirectory(current, items)) {
+            for (const auto& item : items) {
+                if (Common::ToLower(item.name) != part_low) {
+                    continue;
+                }
+                current /= std::filesystem::u8path(item.name);
+                m_case_cache.emplace(prefix, current);
+                found = true;
+                break;
             }
-            current /= name;
-            m_case_cache.emplace(prefix, current);
-            found = true;
-            break;
         }
         if (!found) {
             return std::nullopt;
@@ -189,13 +214,11 @@ std::optional<std::filesystem::path> HostFsBackend::ResolveCaseInsensitive(
 }
 
 bool HostFsBackend::Exists(std::string_view rel_path) {
-    std::error_code ec;
-    return std::filesystem::exists(Resolve(rel_path), ec);
+    return Common::UwpFs::Exists(Resolve(rel_path));
 }
 
 bool HostFsBackend::IsDirectory(std::string_view rel_path) {
-    std::error_code ec;
-    return std::filesystem::is_directory(Resolve(rel_path), ec);
+    return Common::UwpFs::IsDirectory(Resolve(rel_path));
 }
 
 bool HostFsBackend::Stat(std::string_view rel_path, FileStat& out) {
@@ -218,8 +241,7 @@ std::unique_ptr<IFile> HostFsBackend::Open(std::string_view rel_path,
         return nullptr;
     }
     const auto path = Resolve(rel_path);
-    std::error_code ec;
-    if (mode != Common::FS::FileAccessMode::Create && !std::filesystem::is_regular_file(path, ec)) {
+    if (mode != Common::FS::FileAccessMode::Create && !Common::UwpFs::IsRegularFile(path)) {
         return nullptr;
     }
     auto handle = std::make_unique<HostFile>(path, mode, m_read_only || !writable);
@@ -231,32 +253,27 @@ std::unique_ptr<IFile> HostFsBackend::Open(std::string_view rel_path,
 
 std::unique_ptr<IDirectory> HostFsBackend::OpenDir(std::string_view rel_path) {
     const auto path = Resolve(rel_path);
-    std::error_code ec;
-    if (!std::filesystem::is_directory(path, ec)) {
+    if (!Common::UwpFs::IsDirectory(path)) {
         return nullptr;
     }
     return std::make_unique<HostDirectory>(path);
 }
 
 std::optional<std::vector<u8>> HostFsBackend::ReadFile(std::string_view rel_path) const {
-    const std::filesystem::path full_path = m_root / rel_path;
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(full_path, ec) || ec) {
+    const std::filesystem::path full_path = Resolve(rel_path);
+    if (!Common::UwpFs::IsRegularFile(full_path)) {
         return std::nullopt;
     }
 
-    std::ifstream in(full_path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
+    Common::FS::IOFile in(full_path, Common::FS::FileAccessMode::Read,
+                          Common::FS::FileType::BinaryFile,
+                          Common::FS::FileShareFlag::ShareReadWrite);
+    if (!in.IsOpen()) {
         return std::nullopt;
     }
-    const auto size = in.tellg();
-    if (size < 0) {
-        return std::nullopt;
-    }
+    const u64 size = in.GetSize();
     std::vector<u8> data(static_cast<size_t>(size));
-    in.seekg(0);
-    in.read(reinterpret_cast<char*>(data.data()), size);
-    if (!in.good() && !in.eof()) {
+    if (size > 0 && in.ReadRaw<u8>(data.data(), size) != size) {
         return std::nullopt;
     }
     return data;

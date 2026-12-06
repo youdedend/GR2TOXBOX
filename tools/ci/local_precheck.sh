@@ -133,6 +133,20 @@ else
     echo "  ok   src/core/uwp_memory.cpp (GR2_XBOX_UWP)"
 fi
 
+for uwp_vm_file in src/core/address_space.cpp src/core/guest_page_pager.cpp; do
+    if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/stubs -I"$DEPS_ROOT/ext-boost" \
+            -I"$DEPS_ROOT/json/include" \
+            -D_WIN32=1 -DGR2_XBOX_UWP=1 -DGR2_HOST_CHECK_WIN32=1 -DARCH_X86_64=1 \
+            -fsyntax-only "$uwp_vm_file" 2>"$OUT/err"; then
+        echo "  FAIL $uwp_vm_file (GR2_XBOX_UWP)"
+        sed 's/^/    /' "$OUT/err" | head -30
+        annotate_log "$uwp_vm_file" "$OUT/err"
+        failures=$((failures + 1))
+    else
+        echo "  ok   $uwp_vm_file (GR2_XBOX_UWP)"
+    fi
+done
+
 # The UWP import checker itself. There is no dumpbin here and no UWP binary to
 # run it on, so what is checked is the checker: a fixture that must pass and one
 # that must fail, because a checker that matches no import format reports every
@@ -330,6 +344,24 @@ if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \
     failures=$((failures + 1))
 else
     echo "  ok   UWP launcher WinRT contracts (picker, access cache, dispatcher)"
+fi
+
+if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -D_WIN32=1 -DGR2_XBOX_UWP=1 \
+        -fsyntax-only src/common/uwp_fs.cpp 2>"$OUT/err"; then
+    echo "  FAIL src/common/uwp_fs.cpp (GR2_XBOX_UWP)"
+    cat "$OUT/err"
+    failures=$((failures + 1))
+else
+    echo "  ok   src/common/uwp_fs.cpp (GR2_XBOX_UWP FromApp contracts)"
+fi
+
+if "$CXX" "${CXXFLAGS[@]}" src/common/uwp_fs.cpp src/tests/uwp_fs_test.cpp \
+        -o "$OUT/uwp_fs_test" 2>"$OUT/err" && "$OUT/uwp_fs_test" >"$OUT/test_out" 2>&1; then
+    echo "  ok   uwp_fs_test"
+else
+    echo "  FAIL uwp_fs_test"
+    cat "$OUT/err" "$OUT/test_out" 2>/dev/null
+    failures=$((failures + 1))
 fi
 
 # The AppContainer Win32 wrappers, which had never been host-checked -- and that is
@@ -926,6 +958,33 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  ok   SceneRing $mode roundtrip/concurrent ordering test"
         else
             echo "  FAIL SceneRing $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
+    done
+fi
+
+if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
+    for mode in host asan-ubsan; do
+        sanitize=()
+        if [ "$mode" = asan-ubsan ]; then
+            sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
+        fi
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                src/tests/guest_page_pager_test.cpp src/core/guest_page_pager.cpp \
+                -o "$OUT/guest-pager-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/guest-pager-$mode"; then
+            echo "  ok   GuestPagePager $mode eviction/page-in/corruption test"
+        else
+            echo "  FAIL GuestPagePager $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                src/tests/uwp_guest_memory_test.cpp src/core/uwp_guest_memory.cpp \
+                -o "$OUT/uwp-guest-mem-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/uwp-guest-mem-$mode"; then
+            echo "  ok   UWP guest memory $mode range/W^X/budget test"
+        else
+            echo "  FAIL UWP guest memory $mode test"; cat "$OUT/err"
             failures=$((failures + 1))
         fi
     done

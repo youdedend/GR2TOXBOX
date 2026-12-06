@@ -17,6 +17,7 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/uwp_fs.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/psf.h"
 #include "core/file_sys/fs.h"
@@ -267,19 +268,28 @@ struct Dump {
 // archive holds, whatever it is called.
 std::vector<Dump> ListDumps(const std::filesystem::path& folder) {
     std::vector<std::filesystem::path> roots;
-    std::error_code ignored;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{folder, ignored}) {
-        if (entry.is_directory(ignored) || Core::FileSys::IsZArchiveFile(entry.path())) {
-            roots.push_back(entry.path());
+    // Allow passing a dump root folder directly (e.g. E:\CUSA03694) in addition
+    // to a parent directory holding CUSAXXXXX / CUSAXXXXX-patch children.
+    if (Common::UwpFs::IsDirectory(folder) &&
+        Common::UwpFs::Exists(folder / "sce_sys" / "param.sfo")) {
+        roots.push_back(folder);
+    }
+    std::vector<Common::UwpFs::DirItem> items;
+    if (Common::UwpFs::ListDirectory(folder, items)) {
+        for (const auto& item : items) {
+            const auto child = folder / std::filesystem::u8path(item.name);
+            if (item.is_directory || Core::FileSys::IsZArchiveFile(child)) {
+                roots.push_back(child);
+            }
         }
     }
     std::ranges::sort(roots);
+    roots.erase(std::ranges::unique(roots).begin(), roots.end());
     std::vector<Dump> dumps;
     for (const std::filesystem::path& root : roots) {
         // A folder without the file is not opened, so other folders cost one look each.
-        if (std::filesystem::is_directory(root, ignored) &&
-            !std::filesystem::exists(root / "sce_sys" / "param.sfo", ignored)) {
+        if (Common::UwpFs::IsDirectory(root) &&
+            !Common::UwpFs::Exists(root / "sce_sys" / "param.sfo")) {
             continue;
         }
         const std::unique_ptr<IBackend> files = Core::FileSys::OpenGameBackend(root);
@@ -467,7 +477,12 @@ bool HoldsGame(const std::filesystem::path& folder) {
 
 bool HoldUserFolder() {
     const std::filesystem::path& folder = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    // Xbox UWP titles are single-instance AppContainers; avoid std::filesystem::canonical
+    // (which calls GetFinalPathNameByHandleW) and guard within the process.
+    static std::atomic<bool> s_held{false};
+    const bool held = !s_held.exchange(true, std::memory_order_acq_rel);
+#elif defined(_WIN32)
     // A named mutex marks the folder. Its name holds a hash of the canonical path, which spells
     // the folder one way whatever path started the executable.
     std::error_code error;

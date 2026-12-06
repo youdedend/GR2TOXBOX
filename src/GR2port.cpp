@@ -40,6 +40,7 @@
 #include "common/singleton.h"
 #include "common/string_util.h"
 #include "common/thread.h"
+#include "common/uwp_fs.h"
 #include "core/cpu_patches.h" // Windows static guest red-zone protection
 #include "core/debugger.h"
 #include "core/devtools/widget/module_list.h"
@@ -240,10 +241,13 @@ std::map<s32, std::string> ExtractTrophies(std::string_view npbind_guest,
                 if (auto host = handle->GetHostPath(); host.has_value()) {
                     trp_source = *host;
                 } else {
-                    // Archive-backed: dump bytes to a temp file for TRP.
+                    // Archive-backed: dump bytes to a temp file inside TrophyDir (LocalState on UWP).
                     if (auto bytes = mnt->ReadFile(entry_guest)) {
-                        temp_extract = std::filesystem::temp_directory_path() /
-                                       (np_comm_id + "_" + entry.name);
+                        std::error_code mk_ec;
+                        std::filesystem::create_directories(
+                            Common::FS::GetUserPath(Common::FS::PathType::TrophyDir), mk_ec);
+                        temp_extract = Common::FS::GetUserPath(Common::FS::PathType::TrophyDir) /
+                                       ("_tmp_" + np_comm_id + "_" + entry.name);
                         Common::FS::IOFile out(temp_extract, Common::FS::FileAccessMode::Create);
                         out.WriteRaw<u8>(bytes->data(), bytes->size());
                         out.Close();
@@ -262,7 +266,7 @@ std::map<s32, std::string> ExtractTrophies(std::string_view npbind_guest,
                 const auto base_source = mnt->GetHostPath(
                     entry_guest, nullptr, Core::FileSys::MntPoints::HostPathType::Base);
                 if (!base_source.empty() && base_source != trp_source &&
-                    std::filesystem::is_regular_file(base_source)) {
+                    Common::UwpFs::IsRegularFile(base_source)) {
                     LOG_WARNING(Loader, "Retrying trophy extraction with base game file {}",
                                 base_source.string());
                     ok = trp.Extract(base_source, np_comm_id, trophy_output_dir);
@@ -308,7 +312,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         Debugger::WaitForDebuggerAttach();
     }
 
-    if (std::filesystem::is_directory(file)) {
+    if (Common::UwpFs::IsDirectory(file)) {
         file /= "eboot.bin";
     }
 
@@ -332,7 +336,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
             }
         }
         // Only treat it as an archive if the .zar element is a real file.
-        if (found && !std::filesystem::is_regular_file(archive_path)) {
+        if (found && !Common::UwpFs::IsRegularFile(archive_path)) {
             found = false;
         }
         if (found && archive_inner.empty()) {
@@ -528,8 +532,12 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
 
     const auto mods_folder = FileSys::OverlayPath(game_folder, "-mods");
 
-    if (std::filesystem::exists(mods_folder) && !std::filesystem::is_empty(mods_folder)) {
-        LOG_INFO(Loader, "Files found in game mods folder");
+    {
+        std::vector<Common::UwpFs::DirItem> mod_items;
+        if (Common::UwpFs::IsDirectory(mods_folder) &&
+            Common::UwpFs::ListDirectory(mods_folder, mod_items) && !mod_items.empty()) {
+            LOG_INFO(Loader, "Files found in game mods folder");
+        }
     }
 
 #ifdef _WIN32
@@ -577,13 +585,12 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     mnt->Mount(mount_data_dir, "/data");
 
     const auto mount_usb_dir = Libraries::UsbStorage::GetUsbMountPath();
-    std::error_code ec_usb;
-    std::filesystem::create_directories(mount_usb_dir, ec_usb);
+    Common::UwpFs::CreateDirectories(mount_usb_dir);
     mnt->Mount(mount_usb_dir, "/mnt/usb0");
 
     const auto& mount_captures_dir = Common::FS::GetUserPath(Common::FS::PathType::CapturesDir);
-    if (!std::filesystem::exists(mount_captures_dir)) {
-        std::filesystem::create_directory(mount_captures_dir);
+    if (!Common::UwpFs::Exists(mount_captures_dir)) {
+        Common::UwpFs::CreateDirectories(mount_captures_dir);
     }
     VideoCore::SetOutputDir(mount_captures_dir, id);
 
@@ -642,7 +649,7 @@ void Emulator::Restart(std::filesystem::path eboot_path,
     auto& game_info = Common::ElfInfo::Instance();
     const auto& game_folder = game_info.GetGameFolder();
     const bool from_archive =
-        std::filesystem::is_regular_file(game_folder) && game_folder.extension() == ".zar";
+        Common::UwpFs::IsRegularFile(game_folder) && game_folder.extension() == ".zar";
 
     args.push_back("--log-append");
     if (Common::DebugFiles()) {
@@ -868,14 +875,15 @@ void Emulator::UpdatePlayTime(const std::string_view serial) {
 namespace Gr2Port::Uwp {
 void InitializeConsoleSettings(const std::filesystem::path& local_state) {
     using Common::FS::PathType;
+    const auto writable_root = Common::UwpFs::SelectWritableRoot({local_state}, local_state);
     for(const auto& [type,name] : std::initializer_list<std::pair<PathType,const char*>>{
         {PathType::UserDir,"userdata"},{PathType::LogDir,"userdata/log"},
         {PathType::ScreenshotsDir,"userdata/screenshots"},{PathType::ShaderDir,"userdata/shader"},
         {PathType::GameDataDir,"userdata/data"},{PathType::CapturesDir,"userdata/captures"},
         {PathType::CacheDir,"userdata/cache"},{PathType::TrophyDir,"userdata/trophy"},
         {PathType::SaveDataDir,"userdata/savedata"}}) {
-        const auto path=local_state/name;
-        std::filesystem::create_directories(path); Common::FS::SetUserPath(type,path);
+        const auto path=writable_root/name;
+        Common::UwpFs::CreateDirectories(path); Common::FS::SetUserPath(type,path);
     }
     Common::Log::Setup(Common::FS::LOG_FILE);
     EmulatorSettings.Load(); UserSettings.Load();

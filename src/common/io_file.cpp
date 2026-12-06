@@ -9,6 +9,7 @@
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/uwp_fs.h"
 
 #ifdef _WIN32
 #include "common/ntapi.h"
@@ -16,6 +17,9 @@
 #include <io.h>
 #include <share.h>
 #include <windows.h>
+#if defined(GR2_XBOX_UWP)
+#include <fileapifromapp.h>
+#endif
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -245,7 +249,14 @@ int IOFile::Open(const fs::path& path, FileAccessMode mode, FileType type, FileS
     errno = 0;
     int result = 0;
 
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    const bool share_read =
+        flag == FileShareFlag::ShareReadOnly || flag == FileShareFlag::ShareReadWrite;
+    const bool share_write =
+        flag == FileShareFlag::ShareWriteOnly || flag == FileShareFlag::ShareReadWrite;
+    file = Common::UwpFs::OpenCFile(path, AccessModeToStr(mode, type), share_read, share_write);
+    result = file != nullptr ? 0 : (errno != 0 ? errno : EACCES);
+#elif defined(_WIN32)
     if (flag != FileShareFlag::ShareNone) {
         file = _wfsopen(path.c_str(), AccessModeToWStr(mode, type), ToWindowsFileShareFlag(flag));
         result = errno;
@@ -296,8 +307,17 @@ void IOFile::Unlink() {
     }
 
     // Mark the file for deletion
-    // TODO: Also remove the file path?
-#ifdef _WIN64
+#if defined(GR2_XBOX_UWP)
+    const int fd = fileno(file);
+    HANDLE hfile = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
+    if (!SetFileInformationByHandle(hfile, FileDispositionInfo, &disposition,
+                                    sizeof(disposition))) {
+        LOG_ERROR(Common_Filesystem, "Failed to unlink the file at path={}, error={}",
+                  PathToUTF8String(file_path), GetLastErrorMsg());
+    }
+#elif defined(_WIN64)
     FILE_DISPOSITION_INFORMATION disposition;
     IO_STATUS_BLOCK iosb;
 
@@ -430,25 +450,49 @@ bool IOFile::SetSize(u64 size) const {
 std::optional<FileInfo> GetFileInfo(const std::filesystem::path& path) {
 #ifdef _WIN32
 #if defined(GR2_XBOX_UWP)
-    // CreateFileW is desktop-only. CreateFile2 takes the same information packed
-    // into a CREATEFILE2_EXTENDED_PARAMETERS, and is what the onecore surface
-    // offers; FILE_FLAG_BACKUP_SEMANTICS has to be spelled there because a UWP app
-    // may open a directory's metadata only through it.
+    // On Xbox UWP, broadFileSystemAccess + removableStorage broker USB paths only
+    // through <fileapifromapp.h>, never CreateFile2/CreateFileW.
     CREATEFILE2_EXTENDED_PARAMETERS extended{};
     extended.dwSize = sizeof(extended);
     extended.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     extended.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
-    const HANDLE handle = CreateFile2(path.c_str(), 0,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      OPEN_EXISTING, &extended);
+    const std::wstring wpath = path.wstring();
+    const HANDLE handle = CreateFile2FromAppW(
+        wpath.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING,
+        &extended);
+    if (handle == INVALID_HANDLE_VALUE) {
+        // Fallback for brokered USB directories/roots that refuse handle opens with
+        // FILE_FLAG_BACKUP_SEMANTICS: populate FileInfo from GetFileAttributesExFromAppW.
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (!GetFileAttributesExFromAppW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
+            return std::nullopt;
+        }
+        FileInfo info{};
+        const u64 path_hash = std::hash<std::wstring>{}(path.lexically_normal().wstring());
+        info.identity.device = 0x5557504653ULL; // 'UWPFS'
+        info.identity.file_lo = path_hash != 0 ? path_hash : 1ULL;
+        info.is_directory = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        info.size = info.is_directory
+                        ? 0
+                        : ((u64{fad.nFileSizeHigh} << 32) | u64{fad.nFileSizeLow});
+        const auto set_ft = [](const FILETIME& ft, s64& seconds, s64& nanoseconds) {
+            const u64 ticks = (u64{ft.dwHighDateTime} << 32) | u64{ft.dwLowDateTime};
+            seconds = static_cast<s64>(ticks / 10'000'000) - 11'644'473'600;
+            nanoseconds = static_cast<s64>(ticks % 10'000'000) * 100;
+        };
+        set_ft(fad.ftLastWriteTime, info.mtime_sec, info.mtime_nsec);
+        set_ft(fad.ftLastAccessTime, info.atime_sec, info.atime_nsec);
+        set_ft(fad.ftCreationTime, info.ctime_sec, info.ctime_nsec);
+        return info;
+    }
 #else
     const HANDLE handle =
         CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-#endif
     if (handle == INVALID_HANDLE_VALUE) {
         return std::nullopt;
     }
+#endif
     const auto info = GetFileInfoFromHandle(handle);
     CloseHandle(handle);
     return info;
@@ -488,17 +532,23 @@ u64 IOFile::GetSize() const {
     // Flush any unwritten buffered data into the file prior to retrieving the file size.
     std::fflush(file);
 
+#ifdef _WIN32
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    LARGE_INTEGER size_out{};
+    if (handle != INVALID_HANDLE_VALUE && GetFileSizeEx(handle, &size_out)) {
+        return static_cast<u64>(size_out.QuadPart);
+    }
+    return Common::UwpFs::FileSize(file_path);
+#else
     std::error_code ec;
-
     const auto file_size = fs::file_size(file_path, ec);
-
     if (ec) {
         LOG_ERROR(Common_Filesystem, "Failed to retrieve the file size of path={}, ec_message={}",
                   PathToUTF8String(file_path), ec.message());
         return 0;
     }
-
     return file_size;
+#endif
 }
 
 bool IOFile::Seek(s64 offset, SeekOrigin origin) const {
@@ -531,14 +581,20 @@ s64 IOFile::Tell() const {
 }
 
 u64 GetDirectorySize(const std::filesystem::path& path) {
-    if (!fs::exists(path)) {
+    if (!Common::UwpFs::IsDirectory(path)) {
         return 0;
     }
 
     u64 total = 0;
-    for (const auto& entry : fs::recursive_directory_iterator(path)) {
-        if (fs::is_regular_file(entry.path())) {
-            total += fs::file_size(entry.path());
+    std::vector<Common::UwpFs::DirItem> items;
+    if (!Common::UwpFs::ListDirectory(path, items)) {
+        return 0;
+    }
+    for (const auto& item : items) {
+        if (item.is_directory) {
+            total += GetDirectorySize(path / std::filesystem::u8path(item.name));
+        } else {
+            total += item.size;
         }
     }
     return total;

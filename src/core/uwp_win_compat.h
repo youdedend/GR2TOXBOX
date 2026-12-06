@@ -38,6 +38,16 @@
 
 namespace Core::WinCompat {
 
+/// Reserves or commits pages without placeholder splitting.
+/// On Xbox UWP this forwards to `VirtualAllocFromApp` (`WindowsApp.lib`).
+inline void* VirtualAllocCompat(void* base, SIZE_T size, ULONG type, ULONG protect) {
+#if defined(GR2_XBOX_UWP)
+    return VirtualAllocFromApp(base, size, type, protect);
+#else
+    return VirtualAlloc(base, size, type, protect);
+#endif
+}
+
 /// Reserves and/or commits pages at a requested address.
 ///
 /// The `FromApp` variants take the same parameter lists as their desktop

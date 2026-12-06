@@ -411,20 +411,37 @@ extern "C" SDL_AudioStream* SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID 
         Gr2SdlSetError("SDL_OpenAudioDeviceStream needs a format");
         return nullptr;
     }
-    if (devid != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && devid != SDL_AUDIO_DEVICE_DEFAULT_RECORDING &&
-        !g_devices.contains(devid)) {
-        // Recording is the case worth naming: the guest's audio input opens a
-        // device only if a microphone exists, and on the console none does.
-        Gr2SdlSetError("no such audio device");
-        return nullptr;
-    }
     if (devid == SDL_AUDIO_DEVICE_DEFAULT_RECORDING) {
         Gr2SdlSetError("the Xbox build has no audio capture device");
         return nullptr;
     }
 
+    SDL_AudioDeviceID bound_device = devid;
     SDL_AudioSpec device_spec = DefaultDeviceSpec();
-    SDL_GetAudioDeviceFormat(devid, &device_spec, nullptr);
+    {
+        const std::scoped_lock lock{g_mutex};
+        if (devid == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK || devid == kOutputDevice) {
+            if (!Gr2Sdl::Audio::Open(device_spec)) {
+                Gr2SdlSetError("the console refused the audio output device");
+                return nullptr;
+            }
+            if (g_devices.empty()) {
+                bound_device = g_next_device++;
+                g_devices[bound_device] = device_spec;
+            } else {
+                bound_device = g_devices.begin()->first;
+                device_spec = g_devices.begin()->second;
+            }
+        } else {
+            const auto dev_it = g_devices.find(devid);
+            if (dev_it == g_devices.end()) {
+                Gr2SdlSetError("no such audio device");
+                return nullptr;
+            }
+            device_spec = dev_it->second;
+        }
+    }
+
     SDL_AudioStream* const stream = SDL_CreateAudioStream(spec, &device_spec);
     if (stream == nullptr) {
         return nullptr;
@@ -432,7 +449,10 @@ extern "C" SDL_AudioStream* SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID 
     const std::scoped_lock lock{g_mutex};
     const auto it = g_streams.find(stream);
     if (it != g_streams.end()) {
-        it->second->device = devid;
+        it->second->device = bound_device;
+        // SDL_OpenAudioDeviceStream opens the device in the paused state; callers
+        // invoke SDL_ResumeAudioStreamDevice once ready.
+        it->second->paused = true;
     }
     return stream;
 }
@@ -480,6 +500,11 @@ extern "C" bool SDLCALL SDL_ResumeAudioStreamDevice(SDL_AudioStream* stream) {
         return false;
     }
     it->second->paused = false;
+    if (it->second->device != 0 && !it->second->queue.empty()) {
+        Gr2Sdl::Audio::Submit(it->second->queue.data(),
+                              static_cast<int>(it->second->queue.size()));
+        it->second->queue.clear();
+    }
     return true;
 }
 

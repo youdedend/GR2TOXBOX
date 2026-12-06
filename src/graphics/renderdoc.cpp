@@ -31,7 +31,11 @@ static std::atomic<u32> screenshot_with_overlays_count{0};
 RENDERDOC_API_1_6_0* rdoc_api{};
 
 void LoadRenderDoc() {
-#ifdef WIN32
+#if defined(GR2_XBOX_UWP)
+    // External DLL loading (LoadLibraryA / RegOpenKeyExW) is forbidden in a
+    // packaged Xbox UWP AppContainer.
+    return;
+#elif defined(_WIN32)
 
     // Check if we are running by RDoc GUI
     HMODULE mod = GetModuleHandleA("renderdoc.dll");

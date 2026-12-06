@@ -32,10 +32,14 @@ int main() {
     assert(blend.DestBlendAlpha == D3D12_BLEND_INV_DEST_ALPHA &&
            blend.BlendOpAlpha == D3D12_BLEND_OP_REV_SUBTRACT);
     assert(!Blend(0).BlendEnable && Blend(0).RenderTargetWriteMask == 15);
-    for (u32 n : {13, 19})
+    for (u32 n : {13, 19}) {
         assert(Factor(n) == D3D12_BLEND_BLEND_FACTOR);
-    for (u32 n : {14, 20})
-        assert(Factor(n, true) == D3D12_BLEND_INV_BLEND_FACTOR);
+        assert(Factor(n, true) == D3D12_BLEND_ZERO);
+    }
+    for (u32 n : {14, 20}) {
+        assert(Factor(n) == D3D12_BLEND_INV_BLEND_FACTOR);
+        assert(Factor(n, true) == D3D12_BLEND_ONE);
+    }
     assert(Factor(10, true) == D3D12_BLEND_ONE && Factor(31) == D3D12_BLEND_ZERO);
     assert(Operation(2) == D3D12_BLEND_OP_MIN && Operation(3) == D3D12_BLEND_OP_MAX);
     assert(Blend((1u << 30) | 2u | (8u << 8)).SrcBlendAlpha == D3D12_BLEND_SRC_ALPHA);

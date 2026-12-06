@@ -15,6 +15,7 @@
 
 #ifdef _WIN32
 #include <spdlog/sinks/msvc_sink.h>
+#include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/wincolor_sink.h>
 using spdlog_stdout = spdlog::sinks::sink;
 #else
@@ -134,12 +135,17 @@ void Setup(std::string_view log_filename) {
     // Setup console
 
 #ifdef _WIN32
+#if defined(GR2_XBOX_UWP) && defined(NDEBUG)
+    // Never invoke OutputDebugString in release Xbox UWP builds (guards against
+    // unhandled DBG_PRINTEXCEPTION_C 0x40010006 without a debugger attached).
+    g_console_sink = std::make_shared<spdlog::sinks::null_sink_mt>();
+#else
     if (EmulatorSettings.GetLogType() == "wincolor") {
         g_console_sink = std::make_shared<spdlog::sinks::wincolor_stdout_sink_mt>();
     } else {
-        g_console_sink = std::make_shared<spdlog::sinks::msvc_sink_mt>();
+        g_console_sink = std::make_shared<spdlog::sinks::msvc_sink_mt>(/*check_debugger_present=*/true);
     }
-
+#endif
 #else
     g_console_sink = UpdateColorLevels(std::make_shared<spdlog_stdout>(spdlog::color_mode::always));
 #endif

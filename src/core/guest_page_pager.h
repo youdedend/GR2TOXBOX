@@ -90,12 +90,13 @@ protected:
     std::uint64_t age_clock_{};
 };
 
-/// UWP implementation bound to AddressSpace's already-mapped sparse section
-/// alias and its LocalState swap file.
+/// UWP implementation bound to AddressSpace's reserved guest VA space and its
+/// LocalState sparse swap file.
 struct GuestPagePagerHostOps {
     void* user{};
     bool (*unmap_page)(void* user, std::uint64_t address){};
     bool (*protect_page)(void* user, std::uint64_t address, std::uint32_t mode){};
+    bool (*commit_page)(void* user, std::uint64_t address){};
 };
 [[nodiscard]] std::unique_ptr<GuestPagePagerEngine> CreateUwpGuestPagePager(
     std::uintptr_t sparse_section, void* section_alias, std::uintptr_t swap_file,

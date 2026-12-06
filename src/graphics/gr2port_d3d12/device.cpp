@@ -21,6 +21,8 @@
 
 #if defined(GR2_XBOX_UWP)
 #include <windows.ui.core.h>
+extern "C" void Gr2SdlAdoptWindow(int width, int height);
+extern "C" void Gr2SdlResizeWindow(int width, int height);
 #endif
 
 namespace Gr2Port::D3D12 {
@@ -50,10 +52,13 @@ void ResolveCaps(IDXGIAdapter4* adapter, ID3D12Device8* device, bool tearing, Ca
         caps.vrr = tearing;
     }
 
-    // The feature level is not queried back from the device. `Create` asks
-    // D3D12CreateDevice for 12_0 and refuses to continue if that fails, so 12_0 is
-    // the level the device is known to have: reporting it is fact, not a guess.
+#if defined(GR2_XBOX_UWP)
+    // SraKmd_arden caps D3D12 feature level at 11_0 while still accepting SM 6.4
+    // DXIL, Resource Binding Tier 3, Wave 64, and Typed UAV loads.
+    caps.feature_level = D3D_FEATURE_LEVEL_11_0;
+#else
     caps.feature_level = D3D_FEATURE_LEVEL_12_0;
+#endif
     caps.tearing = tearing;
     caps.device8 = true;
 
@@ -241,9 +246,14 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
     const bool tearing = EnableTearing(out.factory.Get(), desc.allow_tearing && !out.core_window);
 
     // --- Device ------------------------------------------------------------
-    // Feature level and shader model are independent contracts. Require FL12_0
-    // and compile the portable shader set for SM6.4 (never SM6.6 bindless).
+    // Feature level and shader model are independent contracts. SraKmd_arden on
+    // Xbox Series X|S UWP caps D3D_FEATURE_LEVEL at 11_0 (12_0/12_1 fail outright)
+    // while accepting SM6.4 DXIL; desktop Windows uses FL12_0.
+#if defined(GR2_XBOX_UWP)
+    constexpr D3D_FEATURE_LEVEL kFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+#else
     constexpr D3D_FEATURE_LEVEL kFeatureLevel = D3D_FEATURE_LEVEL_12_0;
+#endif
 
     hr = D3D12CreateDevice(out.adapter.Get(), kFeatureLevel, IID_PPV_ARGS(&out.device));
     if (FAILED(hr)) {
@@ -426,6 +436,13 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
             LOG_CRITICAL(Graphics, "D3D12: CreateSwapChainForCoreWindow failed: {}",
                          HresultToString(hr));
             return false;
+        }
+        static bool sdl_window_adopted = false;
+        if (!sdl_window_adopted) {
+            Gr2SdlAdoptWindow(static_cast<int>(width), static_cast<int>(height));
+            sdl_window_adopted = true;
+        } else {
+            Gr2SdlResizeWindow(static_cast<int>(width), static_cast<int>(height));
         }
 #else
         LOG_CRITICAL(Graphics, "D3D12: CoreWindow presentation requested on a non-UWP build");

@@ -59,6 +59,9 @@ typedef void* HLOCAL;
 typedef unsigned long long SIZE_T;
 typedef unsigned long long ULONG64;
 typedef void* HANDLE;
+typedef void* PVOID;
+typedef void* LPVOID;
+typedef const void* LPCVOID;
 typedef void* HMODULE;
 typedef void* HWND;
 typedef void* HINSTANCE;
@@ -211,6 +214,7 @@ void* GetProcAddress(HMODULE module, LPCSTR name);
 #ifndef MEM_COMMIT
 #define MEM_COMMIT 0x00001000
 #define MEM_RESERVE 0x00002000
+#define MEM_DECOMMIT 0x00004000
 #define MEM_RELEASE 0x00008000
 #define MEM_FREE 0x00010000
 #endif
@@ -256,6 +260,61 @@ typedef struct MEMORY_BASIC_INFORMATION {
 } MEMORY_BASIC_INFORMATION;
 typedef MEMORY_BASIC_INFORMATION* PMEMORY_BASIC_INFORMATION;
 
+#ifndef FILE_BEGIN
+#define FILE_BEGIN 0
+#define FILE_CURRENT 1
+#define FILE_END 2
+#endif
+#ifndef ERROR_COMMITMENT_LIMIT
+#define ERROR_COMMITMENT_LIMIT 1455L
+#endif
+#ifndef FSCTL_ZERO_DATA
+#define FSCTL_ZERO_DATA 0x000980C8
+#endif
+
+typedef struct _SYSTEM_INFO {
+    WORD wProcessorArchitecture;
+    WORD wReserved;
+    DWORD dwPageSize;
+    LPVOID lpMinimumApplicationAddress;
+    LPVOID lpMaximumApplicationAddress;
+    ULONG_PTR dwActiveProcessorMask;
+    DWORD dwNumberOfProcessors;
+    DWORD dwProcessorType;
+    DWORD dwAllocationGranularity;
+    WORD wProcessorLevel;
+    WORD wProcessorRevision;
+} SYSTEM_INFO, *LPSYSTEM_INFO;
+
+typedef struct _OVERLAPPED {
+    ULONG_PTR Internal;
+    ULONG_PTR InternalHigh;
+    union {
+        struct {
+            DWORD Offset;
+            DWORD OffsetHigh;
+        };
+        PVOID Pointer;
+    };
+    HANDLE hEvent;
+} OVERLAPPED, *LPOVERLAPPED;
+
+typedef struct _FILE_ZERO_DATA_INFORMATION {
+    LARGE_INTEGER FileOffset;
+    LARGE_INTEGER BeyondFinalZero;
+} FILE_ZERO_DATA_INFORMATION;
+
+void GetSystemInfo(LPSYSTEM_INFO info);
+BOOL CloseHandle(HANDLE handle);
+BOOL ReadFile(HANDLE file, LPVOID buffer, DWORD bytes_to_read, DWORD* bytes_read, LPOVERLAPPED overlapped);
+BOOL WriteFile(HANDLE file, LPCVOID buffer, DWORD bytes_to_write, DWORD* bytes_written, LPOVERLAPPED overlapped);
+BOOL SetFilePointerEx(HANDLE file, LARGE_INTEGER distance, LARGE_INTEGER* new_pointer, DWORD move_method);
+BOOL FlushInstructionCache(HANDLE process, LPCVOID base, SIZE_T size);
+BOOL DeviceIoControl(HANDLE device, DWORD ioctl, LPVOID in_buf, DWORD in_size,
+                     LPVOID out_buf, DWORD out_size, DWORD* bytes_returned, LPOVERLAPPED overlapped);
+
+void* VirtualAlloc(void* base, SIZE_T size, DWORD type, DWORD protect);
+void* VirtualAllocFromApp(void* base, SIZE_T size, ULONG type, ULONG protect);
 void* VirtualAlloc2(HANDLE process, void* base, SIZE_T size, DWORD type, DWORD protect,
                     MEM_EXTENDED_PARAMETER* extended, DWORD count);
 void* VirtualAlloc2FromApp(HANDLE process, void* base, SIZE_T size, DWORD type, DWORD protect,

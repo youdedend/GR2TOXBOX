@@ -10,11 +10,21 @@ using HANDLE = void*;
 using PVOID = void*;
 using LONG = std::int32_t;
 using BOOL = int;
+#ifndef FALSE
+#define FALSE 0
+#endif
+#ifndef TRUE
+#define TRUE 1
+#endif
 #define CALLBACK
 #define INVALID_HANDLE_VALUE reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(-1))
-constexpr DWORD FILE_APPEND_DATA=4, FILE_SHARE_READ=1, FILE_SHARE_WRITE=2,
- FILE_FLAG_WRITE_THROUGH=0x80000000, CREATE_ALWAYS=2,
- ERROR_FILE_NOT_FOUND=2, ERROR_ALREADY_EXISTS=183, FILE_ATTRIBUTE_DIRECTORY=16;
+constexpr DWORD FILE_APPEND_DATA=4, FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, FILE_SHARE_DELETE=4,
+ GENERIC_READ=0x80000000, GENERIC_WRITE=0x40000000,
+ FILE_FLAG_WRITE_THROUGH=0x80000000, FILE_FLAG_SEQUENTIAL_SCAN=0x08000000,
+ CREATE_ALWAYS=2, OPEN_EXISTING=3, OPEN_ALWAYS=4,
+ FILE_BEGIN=0, FILE_CURRENT=1, FILE_END=2,
+ ERROR_FILE_NOT_FOUND=2, ERROR_ALREADY_EXISTS=183,
+ FILE_ATTRIBUTE_DIRECTORY=16, FILE_ATTRIBUTE_NORMAL=128, FILE_ATTRIBUTE_TEMPORARY=256;
 constexpr DWORD EXCEPTION_ACCESS_VIOLATION=0xc0000005, EXCEPTION_IN_PAGE_ERROR=0xc0000006,
  EXCEPTION_ILLEGAL_INSTRUCTION=0xc000001d, EXCEPTION_STACK_OVERFLOW=0xc00000fd,
  EXCEPTION_INT_DIVIDE_BY_ZERO=0xc0000094;
@@ -39,10 +49,32 @@ struct EXCEPTION_RECORD {
 };
 struct EXCEPTION_POINTERS { EXCEPTION_RECORD* ExceptionRecord; CONTEXT* ContextRecord; };
 struct RUNTIME_FUNCTION {};
-struct WIN32_FILE_ATTRIBUTE_DATA { DWORD dwFileAttributes; };
+struct FILETIME { DWORD dwLowDateTime, dwHighDateTime; };
+union LARGE_INTEGER {
+ struct { DWORD LowPart; LONG HighPart; };
+ std::int64_t QuadPart;
+};
+struct WIN32_FILE_ATTRIBUTE_DATA {
+ DWORD dwFileAttributes;
+ FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+ DWORD nFileSizeHigh, nFileSizeLow;
+};
+struct WIN32_FIND_DATAW {
+ DWORD dwFileAttributes;
+ FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+ DWORD nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
+ wchar_t cFileName[260];
+ wchar_t cAlternateFileName[14];
+};
 enum GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard };
+enum FINDEX_INFO_LEVELS { FindExInfoStandard, FindExInfoBasic };
+enum FINDEX_SEARCH_OPS { FindExSearchNameMatch };
 BOOL WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
 BOOL FlushFileBuffers(HANDLE);
+BOOL CloseHandle(HANDLE);
+BOOL SetFilePointerEx(HANDLE,LARGE_INTEGER,LARGE_INTEGER*,DWORD);
+BOOL FindNextFileW(HANDLE,WIN32_FIND_DATAW*);
+BOOL FindClose(HANDLE);
 DWORD GetLastError();
 DWORD GetCurrentThreadId();
 ULONGLONG GetTickCount64();

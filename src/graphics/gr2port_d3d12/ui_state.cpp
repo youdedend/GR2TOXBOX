@@ -23,14 +23,17 @@ D3D12_BLEND Factor(u32 value, bool alpha) {
         return alpha ? D3D12_BLEND_INV_DEST_ALPHA : D3D12_BLEND_INV_DEST_COLOR;
     case 10:
         return alpha ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_ALPHA_SAT;
-    // The Vulkan UI pass never supplies nonzero blend constants. Both constant
-    // colour and replicated constant alpha are therefore the same zero vector.
+    // The UI pass always binds zero blend constants (OMSetBlendFactor({0,0,0,0})).
+    // On SraKmd_arden (Xbox Series X|S UWP), D3D12_BLEND_BLEND_FACTOR and
+    // D3D12_BLEND_INV_BLEND_FACTOR on SrcBlendAlpha/DestBlendAlpha fail PSO
+    // creation with E_INVALIDARG (ARCHITECTURE_D3D12_UWP.md §5a), so map alpha
+    // constant factors to their exact zero-constant identities (ZERO and ONE).
     case 13:
     case 19:
-        return D3D12_BLEND_BLEND_FACTOR;
+        return alpha ? D3D12_BLEND_ZERO : D3D12_BLEND_BLEND_FACTOR;
     case 14:
     case 20:
-        return D3D12_BLEND_INV_BLEND_FACTOR;
+        return alpha ? D3D12_BLEND_ONE : D3D12_BLEND_INV_BLEND_FACTOR;
     default:
         return D3D12_BLEND_ZERO;
     }

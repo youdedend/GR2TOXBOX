@@ -8,6 +8,9 @@
 #include <io.h>
 #include <share.h>
 #include <windows.h>
+#if defined(GR2_XBOX_UWP)
+#include <fileapifromapp.h>
+#endif
 #include "common/ntapi.h"
 #endif
 
@@ -26,11 +29,21 @@ int File::Open(const std::filesystem::path& path, Common::FS::FileAccessMode f_a
     } else {
         UNREACHABLE();
     }
+#if defined(GR2_XBOX_UWP)
+    CREATEFILE2_EXTENDED_PARAMETERS extended{};
+    extended.dwSize = sizeof(extended);
+    extended.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    handle = CreateFile2FromAppW(path.native().c_str(), access,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 OPEN_EXISTING, &extended);
+#else
     handle = CreateFileW(path.native().c_str(), access, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                          FILE_ATTRIBUTE_NORMAL, NULL);
+#endif
     if (handle == INVALID_HANDLE_VALUE) {
         return ENOENT;
     }
+    return 0;
 }
 
 s64 File::Read(void* buf, size_t nbytes) {
@@ -99,11 +112,17 @@ s64 File::Lseek(s64 offset, int whence) {
 }
 
 void File::Unlink() {
+#if defined(GR2_XBOX_UWP)
+    FILE_DISPOSITION_INFO disposition{};
+    disposition.DeleteFile = TRUE;
+    SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition));
+#else
     FILE_DISPOSITION_INFORMATION disposition;
     IO_STATUS_BLOCK iosb;
     disposition.DeleteFile = TRUE;
     NtSetInformationFile(handle, &iosb, &disposition, sizeof(disposition),
                          FileDispositionInformation);
+#endif
 }
 
 #else

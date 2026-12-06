@@ -9,8 +9,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <tsl/robin_map.h>
 #include "common/io_file.h"
+#include "common/uwp_fs.h"
 #include "core/file_sys/ifile.h"
 
 namespace Core::FileSys {
@@ -38,8 +40,16 @@ public:
     }
 
     MmapPolicy GetMmapPolicy() const override {
+#if defined(GR2_XBOX_UWP)
+        // Xbox UWP avoids MEM_RESERVE_PLACEHOLDER / MapViewOfFile3FromApp; populate
+        // guest pages on demand from CreateFile2FromAppW via anonymous commit + copy.
+        return MmapPolicy::Copy;
+#else
         return MmapPolicy::Native;
+#endif
     }
+
+    bool Map(u8* addr, u64 size, u64 offset, u32 raw_prot, const FileMapContext& ctx) override;
 
     bool IsReadOnly() const override {
         return m_read_only;
@@ -69,8 +79,8 @@ public:
 
 private:
     std::filesystem::path m_root;
-    std::filesystem::directory_iterator m_it;
-    std::filesystem::directory_iterator m_end;
+    std::vector<Common::UwpFs::DirItem> m_entries;
+    size_t m_index{0};
 };
 
 class HostFsBackend final : public IBackend {

@@ -13,6 +13,7 @@
 #include "common/path_util.h"
 #include "common/scope_exit.h"
 #include "common/types.h"
+#include "common/uwp_fs.h"
 #include "core/file_sys/ifile.h"
 
 #ifdef __APPLE__
@@ -253,7 +254,7 @@ static bool UseGlobalFolder(const fs::path& portable, const fs::path& global) {
 }
 
 static auto UserPaths = [] {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(GR2_XBOX_UWP)
     // The run that restarted the executable holds the user folder until it ends.
     if (const char* const process = std::getenv(RESTART_PROCESS)) {
         if (const HANDLE handle =
@@ -281,7 +282,7 @@ static auto UserPaths = [] {
     std::unordered_map<PathType, fs::path> paths;
 
     const auto create_path = [&](PathType shad_path, const fs::path& new_path) {
-        std::filesystem::create_directory(new_path);
+        Common::UwpFs::CreateDirectories(new_path);
         paths.insert_or_assign(shad_path, new_path);
     };
 
@@ -312,7 +313,9 @@ void RequestUserFolderMode(UserFolderMode mode) {
 }
 
 bool RestartExecutable() {
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    return false;
+#elif defined(_WIN32)
     SetEnvironment(RESTART_PROCESS, std::to_string(GetCurrentProcessId()).c_str());
     std::wstring arguments = GetCommandLineW();
     STARTUPINFOW startup{};
@@ -379,7 +382,7 @@ std::string GetUserPathString(PathType shad_path) {
 }
 
 void SetUserPath(PathType shad_path, const fs::path& new_path) {
-    if (!std::filesystem::is_directory(new_path)) {
+    if (!Common::UwpFs::IsDirectory(new_path)) {
         LOG_ERROR(Common_Filesystem, "Filesystem object at new_path={} is not a directory",
                   PathToUTF8String(new_path));
         return;
@@ -391,12 +394,11 @@ void SetUserPath(PathType shad_path, const fs::path& new_path) {
 std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& game_id,
                                      int max_depth) {
     const auto boot_path_for = [](const fs::path& root) -> std::optional<fs::path> {
-        std::error_code ec;
-        if (fs::is_directory(root, ec) && !ec) {
-            if (!fs::exists(root / "sce_sys" / "param.sfo")) {
+        if (Common::UwpFs::IsDirectory(root)) {
+            if (!Common::UwpFs::Exists(root / "sce_sys" / "param.sfo")) {
                 return std::nullopt;
             }
-            if (auto eboot_path = root / "eboot.bin"; fs::exists(eboot_path)) {
+            if (auto eboot_path = root / "eboot.bin"; Common::UwpFs::Exists(eboot_path)) {
                 return eboot_path;
             }
             return std::nullopt;
@@ -435,14 +437,16 @@ std::optional<fs::path> FindGameByID(const fs::path& dir, const std::string& gam
     }
 
     // Recursively search subdirectories
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        std::error_code entry_ec;
-        if (!entry.is_directory(entry_ec) || entry_ec) {
-            continue;
-        }
-        if (auto found = FindGameByID(entry.path(), game_id, max_depth - 1)) {
-            return found;
+    std::vector<Common::UwpFs::DirItem> items;
+    if (Common::UwpFs::ListDirectory(dir, items)) {
+        for (const auto& item : items) {
+            if (!item.is_directory) {
+                continue;
+            }
+            if (auto found =
+                    FindGameByID(dir / std::filesystem::u8path(item.name), game_id, max_depth - 1)) {
+                return found;
+            }
         }
     }
 

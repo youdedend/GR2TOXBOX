@@ -151,9 +151,24 @@ bool Initialize(void* core_window) {
     if(FAILED(next->device.device->CreateDescriptorHeap(&rtvs,IID_PPV_ARGS(next->rtvs.GetAddressOf()))) ||
        !next->Targets() || !next->ring.Create(next->device) ||
        !D3D12::CreateRootSignature(next->device,next->root) || !next->heap.Create(next->device) || !next->heap.ReserveTextureRange() ||
-       !next->imgui.Create(next->device,next->root,next->heap) || !next->AttachScene()) return false;
+       !next->imgui.Create(next->device,next->root,next->heap)) return false;
+#if !defined(GR2_XBOX_UWP)
+    if(!next->AttachScene()) return false;
+#endif
     next->ready=true; surface=std::move(next);
     Blackbox::Milestone("swapchain, backbuffer RTVs, command ring and ImGui PSO ready");
+    return true;
+}
+bool EnsureSceneAttached() {
+    const std::scoped_lock lock{surface_mutex};
+    if(!surface||!surface->ready) return false;
+    if(surface->attached) return true;
+    if(!surface->AttachScene()) {
+        surface->ready=false;
+        Blackbox::Milestone("scene arena/PSO attachment failed");
+        return false;
+    }
+    Blackbox::Milestone("scene arenas, residency heaps and 3D/UI/post PSOs ready");
     return true;
 }
 bool Tick() {
@@ -176,21 +191,23 @@ bool Tick() {
 #else
         if(!D3D12::ResizeSwapchain(d,size.width,size.height)||!s.Targets()) {s.ready=false;return false;}
 #endif
-        if(!s.ui.Resize(d.swapchain_format)){s.ready=false;return false;}
+        if(s.attached&&!s.ui.Resize(d.swapchain_format)){s.ready=false;return false;}
         Blackbox::Milestone("swapchain resize completed after GPU idle");
     }
     auto list=s.ring.BeginFrame(); if(!list.IsValid()) {s.ready=false;return false;}
     const u64 completed=d.timeline_fence->GetCompletedValue();
     const u64 submission=d.timeline_value+1; // EndFrame's next actual timeline signal.
-    s.residency.completed=completed;
-    s.allocator.BeginFrame(completed);
-    Meshes::Update(list,submission,completed);
-    Gr2Port::Textures::Update(list,submission,completed);
-    // Retire before taking: the producer may need these slots immediately.
-    s.retained.Collect(completed,[](u32 slot){SceneRing::Release(slot);});
-    SceneRing::Packet packet{};
     bool ui_ok=true;
-    if (SceneRing::TryTake(s.seen, packet)) {
+    if(s.attached) {
+        s.residency.completed=completed;
+        s.allocator.BeginFrame(completed);
+        Meshes::Update(list,submission,completed);
+        Gr2Port::Textures::Update(list,submission,completed);
+        // Retire before taking: the producer may need these slots immediately.
+        s.retained.Collect(completed,[](u32 slot){SceneRing::Release(slot);});
+    }
+    SceneRing::Packet packet{};
+    if (s.attached && SceneRing::TryTake(s.seen, packet)) {
         s.seen=packet.frame;
         Scene::Header header{};std::memcpy(&header,packet.data,sizeof(header));
         if(D3D12::UiState::Header(header,Scene::PacketBytes())){

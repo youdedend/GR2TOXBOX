@@ -36,6 +36,9 @@ namespace Gr2Sdl::Pad {
 namespace {
 
 std::mutex g_mutex;
+std::once_flag g_events_registered;
+winrt::event_token g_added_token{};
+winrt::event_token g_removed_token{};
 winrt::Windows::Gaming::Input::IGameController g_controller{nullptr};
 winrt::Windows::Gaming::Input::Gamepad g_gamepad{nullptr};
 /// Set by the Added and Removed handlers. The handlers run on a pool thread, so
@@ -81,6 +84,16 @@ void OnGamepadRemoved(const winrt::Windows::Foundation::IInspectable&,
 } // namespace
 
 State Read() {
+    std::call_once(g_events_registered, [] {
+        try {
+            g_added_token =
+                winrt::Windows::Gaming::Input::Gamepad::GamepadAdded(OnGamepadAdded);
+            g_removed_token =
+                winrt::Windows::Gaming::Input::Gamepad::GamepadRemoved(OnGamepadRemoved);
+        } catch (...) {
+        }
+    });
+
     const std::scoped_lock lock{g_mutex};
 
     if (g_dirty || g_gamepad == nullptr) {

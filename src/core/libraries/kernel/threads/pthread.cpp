@@ -696,6 +696,9 @@ void InstallPthreadCancelSignalHandler() {
 
 void InterruptPthreadForCancellation(Pthread* thread) noexcept {
 #ifdef _WIN32
+    if (NtQueueApcThreadEx == nullptr) {
+        return;
+    }
     USER_APC_OPTION option{};
     option.UserApcFlags = QueueUserApcFlagsSpecialUserApc;
     const u64 result = NtQueueApcThreadEx(reinterpret_cast<HANDLE>(thread->native_thr->GetHandle()),
@@ -965,6 +968,9 @@ static void ExceptionHandler(void*, void*, void*, PCONTEXT ctx) {
 
 void Pthread::WakeForSignal() {
 #ifdef _WIN32
+    if (NtQueueApcThreadEx == nullptr) {
+        return;
+    }
     USER_APC_OPTION option;
     option.UserApcFlags = QueueUserApcFlagsSpecialUserApc;
 

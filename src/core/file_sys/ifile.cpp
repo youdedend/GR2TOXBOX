@@ -9,6 +9,7 @@
 #include "common/hash.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "common/uwp_fs.h"
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/backends/zarchive_fs.h"
 #include "core/file_sys/fs.h"
@@ -50,8 +51,7 @@ std::optional<u32> GetGuestInode(const FileIdentity& identity) {
 }
 
 bool IsZArchiveFile(const std::filesystem::path& path) {
-    std::error_code ec;
-    return path.extension() == ".zar" && std::filesystem::is_regular_file(path, ec) && !ec;
+    return path.extension() == ".zar" && Common::UwpFs::IsRegularFile(path);
 }
 
 std::filesystem::path StripZArchiveExtension(const std::filesystem::path& path) {
@@ -99,26 +99,20 @@ std::optional<std::filesystem::path> ResolveGameFilePath(const std::filesystem::
     // Directory-backed: just hand back the real path if the file exists.
     if (const auto host_root = backend->RootHostPath()) {
         const std::filesystem::path full_path = *host_root / rel_path;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(full_path, ec) && !ec) {
+        if (Common::UwpFs::IsRegularFile(full_path)) {
             return full_path;
         }
         return std::nullopt;
     }
 
-    const std::string archive_key = std::to_string(
-        std::hash<std::string>{}(std::filesystem::absolute(backend->RootPath()).string()));
+    const std::string archive_key =
+        std::to_string(std::hash<std::string>{}(backend->RootPath().lexically_normal().string()));
     const std::filesystem::path cache_dir =
         Common::FS::GetUserPath(Common::FS::PathType::CacheDir) / "zar_meta" / archive_key;
     const std::filesystem::path dest = cache_dir / std::filesystem::path(rel_path);
 
-    std::error_code ec;
-    const auto archive_time = std::filesystem::last_write_time(backend->RootPath(), ec);
-    if (!ec && std::filesystem::is_regular_file(dest, ec) && !ec) {
-        const auto dest_time = std::filesystem::last_write_time(dest, ec);
-        if (!ec && dest_time >= archive_time) {
-            return dest;
-        }
+    if (Common::UwpFs::IsRegularFile(dest)) {
+        return dest;
     }
 
     const auto data = backend->ReadFile(rel_path);
@@ -126,52 +120,31 @@ std::optional<std::filesystem::path> ResolveGameFilePath(const std::filesystem::
         return std::nullopt;
     }
 
-    std::error_code mkdir_ec;
-    std::filesystem::create_directories(dest.parent_path(), mkdir_ec);
+    Common::UwpFs::CreateDirectories(dest.parent_path());
 
-    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
+    Common::FS::IOFile out(dest, Common::FS::FileAccessMode::Create,
+                           Common::FS::FileType::BinaryFile);
+    if (!out.IsOpen()) {
         LOG_ERROR(Common_Filesystem, "Failed to open destination for archive extraction: {}",
                   dest.string());
         return std::nullopt;
     }
-    out.write(reinterpret_cast<const char*>(data->data()),
-              static_cast<std::streamsize>(data->size()));
-    if (!out.good()) {
+    if (!data->empty() && out.WriteRaw<u8>(data->data(), data->size()) != data->size()) {
         return std::nullopt;
     }
     return dest;
 }
 
 u64 GetGameRootSize(const std::filesystem::path& game_root) {
-    std::error_code ec;
-
     if (IsZArchiveFile(game_root)) {
-        const auto size = std::filesystem::file_size(game_root, ec);
-        return ec ? 0ull : static_cast<u64>(size);
+        return Common::UwpFs::FileSize(game_root);
     }
 
-    if (!std::filesystem::is_directory(game_root, ec) || ec) {
+    if (!Common::UwpFs::IsDirectory(game_root)) {
         return 0ull;
     }
 
-    u64 total = 0;
-    for (std::filesystem::recursive_directory_iterator
-             it(game_root, std::filesystem::directory_options::skip_permission_denied, ec),
-         end;
-         it != end; it.increment(ec)) {
-        if (ec) {
-            break;
-        }
-        std::error_code entry_ec;
-        if (it->is_regular_file(entry_ec) && !entry_ec) {
-            const auto size = it->file_size(entry_ec);
-            if (!entry_ec) {
-                total += static_cast<u64>(size);
-            }
-        }
-    }
-    return total;
+    return Common::FS::GetDirectorySize(game_root);
 }
 
 } // namespace Core::FileSys

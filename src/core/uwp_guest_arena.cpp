@@ -13,9 +13,14 @@ bool ReserveEarlyGuestArena() noexcept {
 #if defined(GR2_XBOX_UWP)
     if (early_arena.load(std::memory_order_acquire)) return true;
     void* const expected_base = reinterpret_cast<void*>(EarlyGuestBase);
-    void* const reserved = VirtualAlloc2FromApp(GetCurrentProcess(), expected_base,
-        EarlyGuestBytes, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
-    if (reserved != expected_base) return false;
+    void* const reserved = VirtualAllocFromApp(expected_base, EarlyGuestBytes,
+                                               MEM_RESERVE, PAGE_NOACCESS);
+    if (reserved != expected_base) {
+        if (reserved != nullptr) {
+            VirtualFree(reserved, 0, MEM_RELEASE);
+        }
+        return false;
+    }
     early_arena.store(reserved, std::memory_order_release);
     return true;
 #else
