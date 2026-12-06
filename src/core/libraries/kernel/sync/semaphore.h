@@ -29,7 +29,8 @@ public:
 #endif
     {
 #ifdef _WIN64
-        sem = CreateSemaphore(nullptr, initialCount, max, nullptr);
+        sem = CreateSemaphoreExW(nullptr, initialCount, static_cast<LONG>(max), nullptr, 0,
+                                 SEMAPHORE_ALL_ACCESS);
         ASSERT_MSG(sem != nullptr, "Failed to create Win32 semaphore");
 #elif defined(__APPLE__)
         sem = dispatch_semaphore_create(initialCount);

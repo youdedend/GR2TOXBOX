@@ -16,11 +16,15 @@
 #include "core/libraries/gr2_online/online_patches.h"
 #include "core/linker.h"
 #include "core/tls.h"
+#include "core/uwp_wx.h"
 
 // The only platform code of this folder. Gives the host pages that hold [addr, addr + size) read
 // and write access, and execute access too when asked. False when the host refused.
 #ifdef _WIN32
 #include <windows.h>
+#if defined(GR2_XBOX_UWP)
+#include <memoryapi.h>
+#endif
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -36,7 +40,14 @@ static bool HostProtect(u64 addr, u64 size, bool execute) {
 #endif
     const u64 begin = addr & ~(page - 1);
     const u64 end = (addr + size + page - 1) & ~(page - 1);
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    if (execute) {
+        return Core::Wx::OpenForPatch(reinterpret_cast<void*>(addr), size);
+    }
+    ULONG old = 0;
+    return VirtualProtectFromApp(reinterpret_cast<void*>(begin), end - begin, PAGE_READWRITE,
+                                 &old) != FALSE;
+#elif defined(_WIN32)
     DWORD old;
     return VirtualProtect(reinterpret_cast<void*>(begin), end - begin,
                           execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, &old) != 0;
@@ -225,6 +236,11 @@ void Write(std::string_view what, u64 addr, std::span<const u8> expect, std::spa
     for (u64 i = 0; i < bytes.size(); ++i) {
         site[i] = bytes[i];
     }
+#if defined(GR2_XBOX_UWP)
+    if (allowed) {
+        Core::Wx::CloseAfterPatch(reinterpret_cast<void*>(addr), bytes.size());
+    }
+#endif
     const char* note = allowed ? "" : " (the host refused the protection change)";
     if (Holds(addr, bytes)) {
         LOG_INFO(Lib_Http, "Gravity Rush 2: {} at {:#x}: PATCHED{}", what, addr, note);
@@ -249,26 +265,31 @@ u8* Jmp(u8* out, u8 reg) {
     return out;
 }
 
-void Reroute(const NameSite& site, u64 base) {
+void Reroute(const NameSite& site, u64 base, u8* stub_mem = nullptr) {
+    u8* const stub_ptr = stub_mem != nullptr ? stub_mem : site.stub;
     const u64 addr = base + (site.va - ListingBase);
     if (Holds(addr, site.expect)) {
-        u8* out = std::copy(site.replay.begin(), site.replay.end(), site.stub);
+        u8* out = std::copy(site.replay.begin(), site.replay.end(), stub_ptr);
         out = MovAbs(out, site.name_reg, reinterpret_cast<u64>(site.name));
         out = MovAbs(out, Rax, base + (site.target - ListingBase));
         out = Jmp(out, Rax);
+#if !defined(GR2_XBOX_UWP)
         // The stub is emulator data. A jump into a page that must not be executed faults, so
         // without the permission the site stays as it is.
-        if (!HostProtect(reinterpret_cast<u64>(site.stub), static_cast<u64>(out - site.stub),
+        if (!HostProtect(reinterpret_cast<u64>(stub_ptr), static_cast<u64>(out - stub_ptr),
                          true)) {
             LOG_ERROR(Lib_Http, "Gravity Rush 2: {} at {:#x}: FAILED, its stub may not be executed",
                       site.what, addr);
             return;
         }
+#endif
     }
+#if !defined(GR2_XBOX_UWP)
     std::array<u8, 13> jump;
     jump.fill(Nop);
-    Jmp(MovAbs(jump.data(), site.via, reinterpret_cast<u64>(site.stub)), site.via);
+    Jmp(MovAbs(jump.data(), site.via, reinterpret_cast<u64>(stub_ptr)), site.via);
     Write(site.what, addr, site.expect, std::span<const u8>{jump.data(), site.size});
+#endif
 }
 
 // True when there is nothing left to do. The slot is read once. The linker does not write a
@@ -340,9 +361,39 @@ void Apply() {
         for (const Site& site : Sites) {
             Write(site.what, base + (site.va - ListingBase), site.expect, site.bytes);
         }
+#if defined(GR2_XBOX_UWP)
+        constexpr u64 kStubPageBytes = 64 * 1024;
+        static u8* stub_page = static_cast<u8*>(VirtualAllocFromApp(
+            nullptr, kStubPageBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (stub_page != nullptr) {
+            for (size_t i = 0; i < std::size(NameSites); ++i) {
+                Reroute(NameSites[i], base, stub_page + i * 32);
+            }
+            if (Core::Wx::SealExecutable(stub_page, std::size(NameSites) * 32)) {
+                for (size_t i = 0; i < std::size(NameSites); ++i) {
+                    const NameSite& site = NameSites[i];
+                    const u64 addr = base + (site.va - ListingBase);
+                    std::array<u8, 13> jump;
+                    jump.fill(Nop);
+                    Jmp(MovAbs(jump.data(), site.via,
+                               reinterpret_cast<u64>(stub_page + i * 32)),
+                        site.via);
+                    Write(site.what, addr, site.expect,
+                          std::span<const u8>{jump.data(), site.size});
+                }
+            } else {
+                LOG_ERROR(Lib_Http,
+                          "Gravity Rush 2: failed to seal Xbox W^X stub page for name sites");
+            }
+        } else {
+            LOG_ERROR(Lib_Http,
+                      "Gravity Rush 2: failed to allocate Xbox W^X stub page for name sites");
+        }
+#else
         for (const NameSite& site : NameSites) {
             Reroute(site, base);
         }
+#endif
         sites_done = true;
     }
     if (!guard_done) {

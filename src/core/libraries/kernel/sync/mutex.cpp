@@ -10,7 +10,7 @@ namespace Libraries::Kernel {
 
 TimedMutex::TimedMutex() {
 #ifdef _WIN64
-    unlocked = CreateEvent(nullptr, false, false, nullptr);
+    unlocked = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
     ASSERT(unlocked);
 #endif
 }

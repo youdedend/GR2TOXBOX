@@ -28,7 +28,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     const bool owned = ArenaBuffer(owners,g_arena).Load(owners.offset+4u*(2u * emitter)) != 0u;
     const uint description = ArenaBuffer(emitters,g_arena).Load(emitters.offset+4u*(32u * emitter + 8u));
     const uint spawns = ArenaBuffer(descriptions,g_arena).Load(descriptions.offset+4u*(64u * description + 4u)) == 1u ? SpawnBit : 0u;
-    const uint last = ArenaBuffer(steps,g_arena).Load(steps.offset+4u*(emitter));
+    const uint last = ArenaBufferRw(steps,g_arena).Load(steps.offset+4u*(emitter));
     uint count = 0u;
     if (!owned && (last & SpawnBit) == spawns) {
         count = min((last & StepMask) + 1u, Settled);

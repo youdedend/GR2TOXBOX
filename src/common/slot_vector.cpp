@@ -6,6 +6,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#if defined(GR2_XBOX_UWP)
+#include <memoryapi.h>
+#endif
 #else
 #include <sys/mman.h>
 #endif
@@ -13,7 +16,10 @@
 namespace Common {
 
 void* ReserveMemoryPages(std::size_t size) noexcept {
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    void* const base = VirtualAllocFromApp(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+    ASSERT(base);
+#elif defined(_WIN32)
     void* const base = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
     ASSERT(base);
 #else
@@ -25,7 +31,9 @@ void* ReserveMemoryPages(std::size_t size) noexcept {
 }
 
 void CommitMemoryPages(void* address, std::size_t size) noexcept {
-#ifdef _WIN32
+#if defined(GR2_XBOX_UWP)
+    void* const result = VirtualAllocFromApp(address, size, MEM_COMMIT, PAGE_READWRITE);
+#elif defined(_WIN32)
     void* const result = VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE);
 #else
     void* const result =

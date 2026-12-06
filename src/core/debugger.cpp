@@ -77,7 +77,9 @@ int Core::Debugger::GetCurrentPid() {
 }
 
 void Core::Debugger::WaitForPid(int pid) {
-#if defined(_WIN32)
+#if defined(GR2_XBOX_UWP)
+    (void)pid;
+#elif defined(_WIN32)
     HANDLE process_handle = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (process_handle != nullptr) {
         std::cerr << "Waiting for process " << pid << " to exit..." << std::endl;

@@ -4,6 +4,9 @@
 #include <bit>
 #ifdef _WIN32
 #include <windows.h>
+#if defined(GR2_XBOX_UWP)
+#include <memoryapi.h>
+#endif
 #else
 #include <sys/mman.h>
 #endif
@@ -914,7 +917,13 @@ s32 PS4_SYSV_ABI sceKernelReleaseFlexibleMemory(void* addr, u64 len) {
 
     LOG_DEBUG(Kernel_Vmm, "addr = {}, len = {:#x}", fmt::ptr(addr), len);
 
-#if defined(_WIN32)
+#if defined(GR2_XBOX_UWP)
+    if (!VirtualAllocFromApp(addr, len, MEM_RESET, PAGE_READWRITE)) {
+        LOG_ERROR(Kernel_Vmm, "VirtualAllocFromApp(MEM_RESET) failed: {}",
+                  Common::GetLastErrorMsg());
+        return ORBIS_KERNEL_ERROR_EINVAL;
+    }
+#elif defined(_WIN32)
     if (!VirtualAlloc(addr, len, MEM_RESET, PAGE_READWRITE)) {
         LOG_ERROR(Kernel_Vmm, "VirtualAlloc failed: {}", Common::GetLastErrorMsg());
         return ORBIS_KERNEL_ERROR_EINVAL;

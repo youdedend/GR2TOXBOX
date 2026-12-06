@@ -14,6 +14,7 @@ NtQueueApcThreadEx_t NtQueueApcThreadEx = nullptr;
 namespace Common::NtApi {
 
 void Initialize() {
+#if !defined(GR2_XBOX_UWP)
     HMODULE nt_handle = GetModuleHandleA("ntdll.dll");
 
     // http://stackoverflow.com/a/31411628/4725495
@@ -23,6 +24,7 @@ void Initialize() {
     NtCreateThread = (NtCreateThread_t)GetProcAddress(nt_handle, "NtCreateThread");
     NtTerminateThread = (NtTerminateThread_t)GetProcAddress(nt_handle, "NtTerminateThread");
     NtQueueApcThreadEx = (NtQueueApcThreadEx_t)GetProcAddress(nt_handle, "NtQueueApcThreadEx");
+#endif
 }
 
 } // namespace Common::NtApi

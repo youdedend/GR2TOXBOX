@@ -12,7 +12,9 @@
 #include "common/uwp_fs.h"
 
 #ifdef _WIN32
+#if !defined(GR2_XBOX_UWP)
 #include "common/ntapi.h"
+#endif
 
 #include <io.h>
 #include <share.h>
@@ -97,7 +99,7 @@ FileInfo GetFileInfoFromStat(const struct stat& stat) {
 
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(GR2_XBOX_UWP)
 
 [[nodiscard]] constexpr const wchar_t* AccessModeToWStr(FileAccessMode mode, FileType type) {
     switch (type) {

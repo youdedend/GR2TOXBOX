@@ -1,0 +1,1706 @@
+// SPDX-FileCopyrightText: Copyright 2026 GR2toXBOX contributors
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Structure-preserving SM 6.4 port of pfx/sprite_shadow.frag.
+#include "common/pfx_common.hlsli"
+cbuffer ParticleDrawPfxRoot : register(b1) {
+    uint2 pfx_frame_words;
+    uint pfx_base_instance;
+    uint pfx_first_vertex;
+};
+#define pfx_frame_packet ArenaMake(pfx_frame_words.x, pfx_frame_words.y)
+cbuffer ParticleDrawPassTextures : register(b2) {
+    uint curve_texture;
+    uint depth_texture;
+    uint fog_texture;
+    uint background_texture;
+};
+static const uint table_d7c[16] = {
+    0x0u, 0x0u, 0x3f800000u, 0x0u, 0x3f800000u, 0x0u,
+    0x0u, 0x0u, 0x3f800000u, 0x3f800000u, 0x0u, 0x0u,
+    0x0u, 0x3f800000u, 0x0u, 0x0u
+};
+static float4 pfx_frag_coord;
+static float pfx_frag_depth;
+static bool pfx_front_facing;
+static uint draw_index;
+static float4 attr0;
+static float4 attr1;
+static float4 attr2;
+static float4 attr3;
+static float4 attr4;
+static float4 attr5;
+static float4 color0;
+struct PfxPsIn {
+    float4 position : SV_Position;
+    nointerpolation uint draw_index : TEXCOORD15;
+    float4 loc0 : TEXCOORD0;
+    float4 loc1 : TEXCOORD1;
+    float4 loc2 : TEXCOORD2;
+    float4 loc3 : TEXCOORD3;
+    float4 loc4 : TEXCOORD4;
+    float4 loc5 : TEXCOORD5;
+    float4 loc6 : TEXCOORD6;
+    float4 loc7 : TEXCOORD7;
+    float4 loc8 : TEXCOORD8;
+    float4 loc9 : TEXCOORD9;
+    nointerpolation float4 loc10 : TEXCOORD10;
+};
+struct PfxPsOut {
+    float4 color0 : SV_Target0;
+};
+void PfxProgram() {
+    ArenaRef draws_address = PfxLoadRef(pfx_frame_packet, 0u);
+    ArenaRef particle_address = PfxLoadRef(pfx_frame_packet, 8u);
+    ArenaRef emitter_address = PfxLoadRef(pfx_frame_packet, 16u);
+    ArenaRef effect_address = PfxLoadRef(pfx_frame_packet, 24u);
+    ArenaRef description_address = PfxLoadRef(pfx_frame_packet, 32u);
+    ArenaRef material_address = PfxLoadRef(pfx_frame_packet, 40u);
+    ArenaRef color_address = PfxLoadRef(pfx_frame_packet, 48u);
+    ArenaRef light_address = PfxLoadRef(pfx_frame_packet, 56u);
+    ArenaRef fog_address = PfxLoadRef(pfx_frame_packet, 64u);
+    ArenaRef instance_address = PfxLoadRef(pfx_frame_packet, 72u);
+    ArenaRef point_lights_address = PfxLoadRef(pfx_frame_packet, 80u);
+    ArenaRef light_grid_address = PfxLoadRef(pfx_frame_packet, 88u);
+    uint v0 = 0u, v1 = 0u, v2 = 0u, v3 = 0u, v4 = 0u, v5 = 0u, v6 = 0u, v7 = 0u;
+    uint v8 = 0u, v9 = 0u, v10 = 0u, v11 = 0u, v12 = 0u, v13 = 0u, v14 = 0u, v15 = 0u;
+    uint v16 = 0u, v17 = 0u, v18 = 0u, v19 = 0u, v20 = 0u, v21 = 0u, v22 = 0u, v23 = 0u;
+    uint v24 = 0u, v25 = 0u, v26 = 0u, v27 = 0u, v28 = 0u, v29 = 0u, v30 = 0u, v31 = 0u;
+    uint v32 = 0u, v33 = 0u, v34 = 0u, v35 = 0u, v36 = 0u, v37 = 0u, v38 = 0u, v39 = 0u;
+    uint v40 = 0u, v41 = 0u, v42 = 0u, v43 = 0u, v44 = 0u, v45 = 0u, v46 = 0u, v47 = 0u;
+    uint v48 = 0u, v49 = 0u, v50 = 0u, v51 = 0u;
+    uint s0 = 0u, s1 = 0u, s2 = 0u, s3 = 0u, s4 = 0u, s5 = 0u, s6 = 0u, s7 = 0u;
+    uint s12 = 0u, s13 = 0u, s14 = 0u, s15 = 0u, s16 = 0u, s17 = 0u, s20 = 0u, s21 = 0u;
+    uint s22 = 0u, s23 = 0u, s28 = 0u, s29 = 0u;
+    uint vcc_lo = 0u, vcc_hi = 0u, exec_lo = 1u, scc = 0u, m0 = 0u;
+    int pc = 0;
+    ArenaRef material = material_address;
+    ArenaRef draw_block = ArenaAdd(draws_address, draw_index * 1192u);
+    uint texture0 = PfxWord(draw_block, uint(88));
+    uint texture1 = PfxWord(draw_block, uint(89));
+    uint texture2 = PfxWord(draw_block, uint(90));
+    uint texture3 = PfxWord(draw_block, uint(91));
+    float2 target_size = float2(PfxTexSize(depth_texture));
+    s20 = PfxWord(draw_block, uint(84));
+    s21 = PfxWord(draw_block, uint(85));
+    s22 = PfxWord(draw_block, uint(86));
+    s23 = PfxWord(draw_block, uint(87));
+    m0 = s12;
+    s28 = exec_lo;
+    s29 = 0u;
+    exec_lo = exec_lo;
+    scc = 1u;
+    vcc_lo = s_bfe_u(s22, 0x10003u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    scc = vcc_lo > 0x0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v43 = u(attr1.x);
+        v45 = u(attr1.y);
+        v3 = 0x3f800000u;
+        v4 = 0x3f800000u;
+        v5 = 0x3f800000u;
+        v6 = 0x3f800000u;
+        v35 = 0x3f800000u;
+        v7 = 0x3f800000u;
+        v8 = 0x3f800000u;
+        v9 = 0x3f800000u;
+        v10 = 0x3f800000u;
+        v36 = 0x3f800000u;
+        v11 = 0x3f800000u;
+        v12 = 0x3f800000u;
+        v13 = 0x3f800000u;
+        v14 = 0x3f800000u;
+        v37 = 0x3f800000u;
+        v15 = 0x3f800000u;
+        v16 = 0x3f800000u;
+        v17 = 0x3f800000u;
+        v18 = 0x3f800000u;
+        v38 = 0x3f800000u;
+        v19 = 0x3f800000u;
+        v20 = 0x3f800000u;
+        v21 = 0x3f800000u;
+        v22 = 0x3f800000u;
+        v39 = 0x3f800000u;
+        v23 = 0x3f800000u;
+        v24 = 0x3f800000u;
+        v25 = 0x3f800000u;
+        v26 = 0x3f800000u;
+        v40 = 0x3f800000u;
+        v27 = 0x3f800000u;
+        v28 = 0x3f800000u;
+        v29 = 0x3f800000u;
+        v30 = 0x3f800000u;
+        v41 = 0x3f800000u;
+        v31 = 0x3f800000u;
+        v32 = 0x3f800000u;
+        v33 = 0x3f800000u;
+        v34 = 0x3f800000u;
+        v42 = 0x3f800000u;
+    }
+    if (!(scc == 0u)) {
+        if (exec_lo != 0u) {
+            v3 = bfe_u(v2, 0x8u, 0x1u);
+            v44 = (0x1u & v3) | (~0x1u & v43);
+            v43 = 0x0u;
+            v3 = 0x3f800000u;
+            v4 = 0x3f800000u;
+            {
+                float4 t_out = PfxSampleBias(texture0, SMP_LINEAR_REPEAT, float2(f(v44), f(v45)), f(v43));
+                v6 = u(t_out.x);
+            }
+            v5 = 0x3f800000u;
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v3 = bfe_u(v2, 0x8u, 0x1u);
+            v4 = (0x1u & v3) | (~0x1u & v43);
+            v3 = 0x0u;
+            v5 = v45;
+            {
+                float4 t_out = PfxSampleBias(texture0, SMP_LINEAR_REPEAT, float2(f(v4), f(v5)), f(v3));
+                v3 = u(t_out.x);
+                v4 = u(t_out.y);
+                v5 = u(t_out.z);
+                v6 = u(t_out.w);
+            }
+        }
+    }
+    if (exec_lo != 0u) {
+        v7 = u(attr5.y);
+    }
+    {
+        uint c_out = exec_lo != 0u && (s23 > 0xffffffffu - v7) ? 1u : 0u;
+        if (exec_lo != 0u) v38 = s23 + v7;
+        vcc_lo = c_out;
+        vcc_hi = 0u;
+    }
+    if (exec_lo != 0u) {
+        v7 = u(f(0x3e59b3d0u) * f(v3));
+        v9 = u(f(v4) * f(0x3f371759u) + f(v7));
+        {
+            uint b_at = (v38 * 560u) >> 2;
+            v15 = PfxWord(material, uint(b_at + 0u));
+            v16 = PfxWord(material, uint(b_at + 1u));
+            v17 = PfxWord(material, uint(b_at + 2u));
+            v18 = PfxWord(material, uint(b_at + 3u));
+        }
+    }
+    vcc_lo = s_bfe_u(s22, 0x10002u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v9 = u(f(v5) * f(0x3d93dd98u) + f(v9));
+        v37 = u(2.0 * f(v3) + -1.0);
+        v8 = u(attr2.x);
+        v51 = u(2.0 * f(v4) + -1.0);
+        v10 = u(attr2.y);
+    }
+    scc = vcc_lo > 0x0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v35 = u(f(v6) * f(v9));
+        v8 = u(f(v37) * f(v16) + f(v8));
+        v10 = u(f(v51) * f(v16) + f(v10));
+    }
+    if (!(scc == 0u)) {
+        if (exec_lo != 0u) {
+            v7 = bfe_u(v2, 0x8u, 0x1u);
+            v9 = (0x1u & v7) | (~0x1u & v8);
+            v8 = 0x0u;
+            v7 = 0x3f800000u;
+            {
+                float4 t_out = PfxSampleBias(texture1, SMP_LINEAR_REPEAT, float2(f(v9), f(v10)), f(v8));
+                v10 = u(t_out.x);
+            }
+            v8 = 0x3f800000u;
+            v9 = 0x3f800000u;
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v7 = bfe_u(v2, 0x8u, 0x1u);
+            v8 = (0x1u & v7) | (~0x1u & v8);
+            v7 = 0x0u;
+            v9 = v10;
+            {
+                float4 t_out = PfxSampleBias(texture1, SMP_LINEAR_REPEAT, float2(f(v8), f(v9)), f(v7));
+                v7 = u(t_out.x);
+                v8 = u(t_out.y);
+                v9 = u(t_out.z);
+                v10 = u(t_out.w);
+            }
+        }
+    }
+    if (exec_lo != 0u) {
+        v13 = u(f(0x3e59b3d0u) * f(v7));
+        v13 = u(f(v8) * f(0x3f371759u) + f(v13));
+        v12 = u(attr3.x);
+        {
+            uint b_at = (v38 * 560u + 16u) >> 2;
+            v43 = PfxWord(material, uint(b_at + 0u));
+            v44 = PfxWord(material, uint(b_at + 1u));
+            v45 = PfxWord(material, uint(b_at + 2u));
+            v46 = PfxWord(material, uint(b_at + 3u));
+        }
+        v14 = u(attr3.y);
+    }
+    vcc_lo = s_bfe_u(s22, 0x10001u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v13 = u(f(v9) * f(0x3d93dd98u) + f(v13));
+        v11 = u(f(v17) * f(v37) + f(v12));
+        v16 = u(2.0 * f(v7) + -1.0);
+    }
+    scc = vcc_lo > 0x0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v14 = u(f(v51) * f(v17) + f(v14));
+        v17 = u(2.0 * f(v8) + -1.0);
+        v36 = u(f(v10) * f(v13));
+        v11 = u(f(v16) * f(v45) + f(v11));
+        v14 = u(f(v17) * f(v45) + f(v14));
+    }
+    if (!(scc == 0u)) {
+        if (exec_lo != 0u) {
+            v12 = bfe_u(v2, 0x8u, 0x1u);
+            v13 = (0x1u & v12) | (~0x1u & v11);
+            v12 = 0x0u;
+            v11 = 0x3f800000u;
+            {
+                float4 t_out = PfxSampleBias(texture2, SMP_LINEAR_REPEAT, float2(f(v13), f(v14)), f(v12));
+                v14 = u(t_out.x);
+            }
+            v12 = 0x3f800000u;
+            v13 = 0x3f800000u;
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v12 = bfe_u(v2, 0x8u, 0x1u);
+            v12 = (0x1u & v12) | (~0x1u & v11);
+            v11 = 0x0u;
+            v13 = v14;
+            {
+                float4 t_out = PfxSampleBias(texture2, SMP_LINEAR_REPEAT, float2(f(v12), f(v13)), f(v11));
+                v11 = u(t_out.x);
+                v12 = u(t_out.y);
+                v13 = u(t_out.z);
+                v14 = u(t_out.w);
+            }
+        }
+    }
+    if (exec_lo != 0u) {
+        v44 = u(attr4.x);
+        v43 = u(attr4.y);
+    }
+    {
+        uint r_out = s22 & 0x1u;
+        scc = r_out != 0u ? 1u : 0u;
+        vcc_lo = r_out;
+    }
+    if (exec_lo != 0u) {
+        {
+            uint b_at = (v38 * 560u + 32u) >> 2;
+            v47 = PfxWord(material, uint(b_at + 0u));
+            v48 = PfxWord(material, uint(b_at + 1u));
+            v49 = PfxWord(material, uint(b_at + 2u));
+            v50 = PfxWord(material, uint(b_at + 3u));
+        }
+        v38 = u(f(0x3e59b3d0u) * f(v11));
+        v15 = u(f(v12) * f(0x3f371759u) + f(v38));
+        v44 = u(f(v37) * f(v18) + f(v44));
+        v43 = u(f(v51) * f(v18) + f(v43));
+        v18 = u(2.0 * f(v11) + -1.0);
+        v38 = u(2.0 * f(v12) + -1.0);
+        v15 = u(f(v13) * f(0x3d93dd98u) + f(v15));
+    }
+    scc = vcc_lo > 0x0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v44 = u(f(v16) * f(v46) + f(v44));
+        v43 = u(f(v17) * f(v46) + f(v43));
+        v37 = u(f(v14) * f(v15));
+        v44 = u(f(v18) * f(v50) + f(v44));
+        v18 = u(f(v50) * f(v38) + f(v43));
+    }
+    if (!(scc == 0u)) {
+        if (exec_lo != 0u) {
+            v2 = bfe_u(v2, 0x8u, 0x1u);
+            v17 = (0x1u & v2) | (~0x1u & v44);
+            v16 = 0x0u;
+            v15 = 0x3f800000u;
+            {
+                float4 t_out = PfxSampleBias(texture3, SMP_POINT_CLAMP, float2(f(v17), f(v18)), f(v16));
+                v18 = u(t_out.x);
+            }
+            v16 = 0x3f800000u;
+            v17 = 0x3f800000u;
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v2 = bfe_u(v2, 0x8u, 0x1u);
+            v16 = (0x1u & v2) | (~0x1u & v44);
+            v15 = 0x0u;
+            v17 = v18;
+            {
+                float4 t_out = PfxSampleBias(texture3, SMP_POINT_CLAMP, float2(f(v16), f(v17)), f(v15));
+                v15 = u(t_out.x);
+                v16 = u(t_out.y);
+                v17 = u(t_out.z);
+                v18 = u(t_out.w);
+            }
+        }
+    }
+    vcc_lo = s_bfe_u(s20, 0x3000fu);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s4 = m0;
+    m0 = vcc_lo;
+    vcc_hi = 0x4u * vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x3001bu);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v2 = u(f(0x3e59b3d0u) * f(v15));
+        v2 = u(f(v16) * f(0x3f371759u) + f(v2));
+        v2 = u(f(v17) * f(0x3d93dd98u) + f(v2));
+        v38 = u(f(v18) * f(v2));
+        switch (m0) {
+            case 0u: v43 = v35;
+            break;
+            case 1u: v43 = v36;
+            break;
+            case 2u: v43 = v37;
+            break;
+            case 3u: v43 = v38;
+            break;
+            case 4u: v43 = v39;
+            break;
+            case 5u: v43 = v40;
+            break;
+            case 6u: v43 = v41;
+            break;
+            case 7u: v43 = v42;
+            break;
+            default: v43 = 0u;
+            break;
+        }
+    }
+    m0 = s4;
+    s4 = vcc_lo * 0x10u;
+    vcc_lo = s_bfe_u(s20, 0x3000cu);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    {
+        uint o_at = s4 >> 2;
+        s4 = table_d7c[o_at + 0u];
+        s5 = table_d7c[o_at + 1u];
+        s6 = table_d7c[o_at + 2u];
+        s7 = table_d7c[o_at + 3u];
+    }
+    s16 = m0;
+    m0 = vcc_hi;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v47 = v6;
+            break;
+            case 4u: v47 = v10;
+            break;
+            case 8u: v47 = v14;
+            break;
+            case 12u: v47 = v18;
+            break;
+            case 16u: v47 = v22;
+            break;
+            case 20u: v47 = v26;
+            break;
+            case 24u: v47 = v30;
+            break;
+            case 28u: v47 = v34;
+            break;
+            default: v47 = 0u;
+            break;
+        }
+    }
+    vcc_hi = 0x4u * vcc_lo;
+    if (exec_lo != 0u) {
+        v50 = s5;
+        switch (m0) {
+            case 0u: v45 = v3;
+            break;
+            case 4u: v45 = v7;
+            break;
+            case 8u: v45 = v11;
+            break;
+            case 12u: v45 = v15;
+            break;
+            case 16u: v45 = v19;
+            break;
+            case 20u: v45 = v23;
+            break;
+            case 24u: v45 = v27;
+            break;
+            case 28u: v45 = v31;
+            break;
+            default: v45 = 0u;
+            break;
+        }
+        v50 = u(f(v47) * f(s5) + -f(v50));
+        v47 = s4;
+        v47 = u(f(s4) * f(v45) + -f(v47));
+        v51 = u(1.0 - f(s4));
+        switch (m0) {
+            case 0u: v46 = v4;
+            break;
+            case 4u: v46 = v8;
+            break;
+            case 8u: v46 = v12;
+            break;
+            case 12u: v46 = v16;
+            break;
+            case 16u: v46 = v20;
+            break;
+            case 20u: v46 = v24;
+            break;
+            case 24u: v46 = v28;
+            break;
+            case 28u: v46 = v32;
+            break;
+            default: v46 = 0u;
+            break;
+        }
+        v48 = u(f(s4) * f(v46) + f(v51));
+        v49 = u(1.0 + f(v50));
+        v46 = u(1.0 - f(s6));
+        v44 = u(1.0 + f(v47));
+        switch (m0) {
+            case 0u: v2 = v5;
+            break;
+            case 4u: v2 = v9;
+            break;
+            case 8u: v2 = v13;
+            break;
+            case 12u: v2 = v17;
+            break;
+            case 16u: v2 = v21;
+            break;
+            case 20u: v2 = v25;
+            break;
+            case 24u: v2 = v29;
+            break;
+            case 28u: v2 = v33;
+            break;
+            default: v2 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x30018u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s17 = vcc_lo * 0x10u;
+    s12 = table_d7c[(s17 >> 2) + 0u];
+    s13 = table_d7c[(s17 >> 2) + 1u];
+    s14 = table_d7c[(s17 >> 2) + 2u];
+    s15 = table_d7c[(s17 >> 2) + 3u];
+    vcc_lo = s_bfe_u(s21, 0x30015u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v39 = v35;
+            break;
+            case 1u: v39 = v36;
+            break;
+            case 2u: v39 = v37;
+            break;
+            case 3u: v39 = v38;
+            break;
+            case 4u: v39 = v39;
+            break;
+            case 5u: v39 = v40;
+            break;
+            case 6u: v39 = v41;
+            break;
+            case 7u: v39 = v42;
+            break;
+            default: v39 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_hi;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v50 = v3;
+            break;
+            case 4u: v50 = v7;
+            break;
+            case 8u: v50 = v11;
+            break;
+            case 12u: v50 = v15;
+            break;
+            case 16u: v50 = v19;
+            break;
+            case 20u: v50 = v23;
+            break;
+            case 24u: v50 = v27;
+            break;
+            case 28u: v50 = v31;
+            break;
+            default: v50 = 0u;
+            break;
+        }
+        v47 = s13;
+        v45 = u(f(s6) * f(v43));
+    }
+    scc = int(vcc_lo) != int(0x1u) ? 1u : 0u;
+    s16 = s16;
+    if (exec_lo != 0u) {
+        v51 = u(f(s4) * f(v2) + f(v51));
+        v44 = u(-f(s6) * f(v44) + f(v44));
+        v2 = u(f(v46) * f(v48) + f(v45));
+        switch (m0) {
+            case 0u: v48 = v5;
+            break;
+            case 4u: v48 = v9;
+            break;
+            case 8u: v48 = v13;
+            break;
+            case 12u: v48 = v17;
+            break;
+            case 16u: v48 = v21;
+            break;
+            case 20u: v48 = v25;
+            break;
+            case 24u: v48 = v29;
+            break;
+            case 28u: v48 = v33;
+            break;
+            default: v48 = 0u;
+            break;
+        }
+        v44 = u(f(s6) * f(v43) + f(v44));
+        v43 = u(f(v46) * f(v49) + f(v45));
+        switch (m0) {
+            case 0u: v49 = v4;
+            break;
+            case 4u: v49 = v8;
+            break;
+            case 8u: v49 = v12;
+            break;
+            case 12u: v49 = v16;
+            break;
+            case 16u: v49 = v20;
+            break;
+            case 20u: v49 = v24;
+            break;
+            case 24u: v49 = v28;
+            break;
+            case 28u: v49 = v32;
+            break;
+            default: v49 = 0u;
+            break;
+        }
+        switch (m0) {
+            case 0u: v19 = v6;
+            break;
+            case 4u: v19 = v10;
+            break;
+            case 8u: v19 = v14;
+            break;
+            case 12u: v19 = v18;
+            break;
+            case 16u: v19 = v22;
+            break;
+            case 20u: v19 = v26;
+            break;
+            case 24u: v19 = v30;
+            break;
+            case 28u: v19 = v34;
+            break;
+            default: v19 = 0u;
+            break;
+        }
+        v20 = s12;
+        v47 = u(f(v19) * f(s13) + -f(v47));
+        v50 = u(f(s12) * f(v50) + -f(v20));
+        v21 = u(f(s14) * f(v39));
+        v22 = u(1.0 - f(s14));
+        v20 = u(1.0 + f(v47));
+        v47 = u(1.0 + f(v50));
+        v47 = u(-f(s14) * f(v47) + f(v47));
+        v19 = u(f(v46) * f(v51) + f(v45));
+        v20 = u(f(v22) * f(v20) + f(v21));
+        v39 = u(f(v39) * f(s14) + f(v47));
+        v47 = u(1.0 - f(s12));
+        v46 = u(f(s12) * f(v49) + f(v47));
+        v47 = u(f(s12) * f(v48) + f(v47));
+        v45 = u(f(v22) * f(v46) + f(v21));
+        v46 = u(f(v22) * f(v47) + f(v21));
+    }
+    m0 = s16;
+    if (!(scc == 0u)) {
+        scc = int(vcc_lo) != int(0x2u) ? 1u : 0u;
+        if (!(scc == 0u)) {
+            if (exec_lo != 0u) {
+                v48 = 0x3f800000u;
+            }
+            scc = int(vcc_lo) != int(0x3u) ? 1u : 0u;
+            if (exec_lo != 0u) {
+                v47 = 0x3f800000u;
+                v21 = 0x3f800000u;
+                v22 = 0x3f800000u;
+            }
+            if (!(scc != 0u)) {
+                if (exec_lo != 0u) {
+                    v48 = u(f(v44) * f(v39));
+                    v47 = u(f(v2) * f(v45));
+                    v21 = u(f(v19) * f(v46));
+                    v22 = u(f(v43) * f(v20));
+                }
+            }
+        } else {
+            if (exec_lo != 0u) {
+                v48 = u(f(v44) * f(v43) + f(v39));
+                v47 = u(f(v2) * f(v43) + f(v45));
+                v21 = u(f(v19) * f(v43) + f(v46));
+                v22 = u(f(v43) + f(v20));
+            }
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v22 = u(1.0 - f(v43));
+            v48 = u(f(v44) * f(v43));
+            v47 = u(f(v2) * f(v43));
+            v21 = u(f(v19) * f(v43));
+            v48 = u(f(v22) * f(v39) + f(v48));
+            v47 = u(f(v22) * f(v45) + f(v47));
+            v21 = u(f(v22) * f(v46) + f(v21));
+            v22 = u(f(v20) * f(v22) + f(v43));
+        }
+    }
+    vcc_lo = s_bfe_u(s20, 0x30009u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s4 = m0;
+    m0 = vcc_lo;
+    vcc_hi = 0x4u * vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x30012u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v19 = u(clamp(max(0.0, f(v48)), 0.0, 1.0));
+        v20 = u(clamp(max(0.0, f(v47)), 0.0, 1.0));
+        v21 = u(clamp(max(0.0, f(v21)), 0.0, 1.0));
+        v22 = u(clamp(max(0.0, f(v22)), 0.0, 1.0));
+        v2 = u(f(0x3e59b3d0u) * f(v19));
+        v2 = u(f(v20) * f(0x3f371759u) + f(v2));
+        v2 = u(f(v21) * f(0x3d93dd98u) + f(v2));
+        v39 = u(f(v22) * f(v2));
+        switch (m0) {
+            case 0u: v43 = v35;
+            break;
+            case 1u: v43 = v36;
+            break;
+            case 2u: v43 = v37;
+            break;
+            case 3u: v43 = v38;
+            break;
+            case 4u: v43 = v39;
+            break;
+            case 5u: v43 = v40;
+            break;
+            case 6u: v43 = v41;
+            break;
+            case 7u: v43 = v42;
+            break;
+            default: v43 = 0u;
+            break;
+        }
+    }
+    m0 = s4;
+    s4 = vcc_lo * 0x10u;
+    vcc_lo = s_bfe_u(s20, 0x30006u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    {
+        uint o_at = s4 >> 2;
+        s4 = table_d7c[o_at + 0u];
+        s5 = table_d7c[o_at + 1u];
+        s6 = table_d7c[o_at + 2u];
+        s7 = table_d7c[o_at + 3u];
+    }
+    s16 = m0;
+    m0 = vcc_hi;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v47 = v6;
+            break;
+            case 4u: v47 = v10;
+            break;
+            case 8u: v47 = v14;
+            break;
+            case 12u: v47 = v18;
+            break;
+            case 16u: v47 = v22;
+            break;
+            case 20u: v47 = v26;
+            break;
+            case 24u: v47 = v30;
+            break;
+            case 28u: v47 = v34;
+            break;
+            default: v47 = 0u;
+            break;
+        }
+    }
+    vcc_hi = 0x4u * vcc_lo;
+    if (exec_lo != 0u) {
+        v50 = s5;
+        switch (m0) {
+            case 0u: v45 = v3;
+            break;
+            case 4u: v45 = v7;
+            break;
+            case 8u: v45 = v11;
+            break;
+            case 12u: v45 = v15;
+            break;
+            case 16u: v45 = v19;
+            break;
+            case 20u: v45 = v23;
+            break;
+            case 24u: v45 = v27;
+            break;
+            case 28u: v45 = v31;
+            break;
+            default: v45 = 0u;
+            break;
+        }
+        v50 = u(f(v47) * f(s5) + -f(v50));
+        v47 = s4;
+        v47 = u(f(s4) * f(v45) + -f(v47));
+        v51 = u(1.0 - f(s4));
+        switch (m0) {
+            case 0u: v46 = v4;
+            break;
+            case 4u: v46 = v8;
+            break;
+            case 8u: v46 = v12;
+            break;
+            case 12u: v46 = v16;
+            break;
+            case 16u: v46 = v20;
+            break;
+            case 20u: v46 = v24;
+            break;
+            case 24u: v46 = v28;
+            break;
+            case 28u: v46 = v32;
+            break;
+            default: v46 = 0u;
+            break;
+        }
+        v48 = u(f(s4) * f(v46) + f(v51));
+        v49 = u(1.0 + f(v50));
+        v46 = u(1.0 - f(s6));
+        v44 = u(1.0 + f(v47));
+        switch (m0) {
+            case 0u: v2 = v5;
+            break;
+            case 4u: v2 = v9;
+            break;
+            case 8u: v2 = v13;
+            break;
+            case 12u: v2 = v17;
+            break;
+            case 16u: v2 = v21;
+            break;
+            case 20u: v2 = v25;
+            break;
+            case 24u: v2 = v29;
+            break;
+            case 28u: v2 = v33;
+            break;
+            default: v2 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x3000fu);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s17 = vcc_lo * 0x10u;
+    s12 = table_d7c[(s17 >> 2) + 0u];
+    s13 = table_d7c[(s17 >> 2) + 1u];
+    s14 = table_d7c[(s17 >> 2) + 2u];
+    s15 = table_d7c[(s17 >> 2) + 3u];
+    vcc_lo = s_bfe_u(s21, 0x3000cu);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v40 = v35;
+            break;
+            case 1u: v40 = v36;
+            break;
+            case 2u: v40 = v37;
+            break;
+            case 3u: v40 = v38;
+            break;
+            case 4u: v40 = v39;
+            break;
+            case 5u: v40 = v40;
+            break;
+            case 6u: v40 = v41;
+            break;
+            case 7u: v40 = v42;
+            break;
+            default: v40 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_hi;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v50 = v3;
+            break;
+            case 4u: v50 = v7;
+            break;
+            case 8u: v50 = v11;
+            break;
+            case 12u: v50 = v15;
+            break;
+            case 16u: v50 = v19;
+            break;
+            case 20u: v50 = v23;
+            break;
+            case 24u: v50 = v27;
+            break;
+            case 28u: v50 = v31;
+            break;
+            default: v50 = 0u;
+            break;
+        }
+        v47 = s13;
+        v45 = u(f(s6) * f(v43));
+    }
+    scc = int(vcc_lo) != int(0x1u) ? 1u : 0u;
+    s16 = s16;
+    if (exec_lo != 0u) {
+        v51 = u(f(s4) * f(v2) + f(v51));
+        v44 = u(-f(s6) * f(v44) + f(v44));
+        v2 = u(f(v46) * f(v48) + f(v45));
+        switch (m0) {
+            case 0u: v48 = v5;
+            break;
+            case 4u: v48 = v9;
+            break;
+            case 8u: v48 = v13;
+            break;
+            case 12u: v48 = v17;
+            break;
+            case 16u: v48 = v21;
+            break;
+            case 20u: v48 = v25;
+            break;
+            case 24u: v48 = v29;
+            break;
+            case 28u: v48 = v33;
+            break;
+            default: v48 = 0u;
+            break;
+        }
+        v44 = u(f(s6) * f(v43) + f(v44));
+        v43 = u(f(v46) * f(v49) + f(v45));
+        switch (m0) {
+            case 0u: v49 = v4;
+            break;
+            case 4u: v49 = v8;
+            break;
+            case 8u: v49 = v12;
+            break;
+            case 12u: v49 = v16;
+            break;
+            case 16u: v49 = v20;
+            break;
+            case 20u: v49 = v24;
+            break;
+            case 24u: v49 = v28;
+            break;
+            case 28u: v49 = v32;
+            break;
+            default: v49 = 0u;
+            break;
+        }
+        switch (m0) {
+            case 0u: v23 = v6;
+            break;
+            case 4u: v23 = v10;
+            break;
+            case 8u: v23 = v14;
+            break;
+            case 12u: v23 = v18;
+            break;
+            case 16u: v23 = v22;
+            break;
+            case 20u: v23 = v26;
+            break;
+            case 24u: v23 = v30;
+            break;
+            case 28u: v23 = v34;
+            break;
+            default: v23 = 0u;
+            break;
+        }
+        v24 = s12;
+        v47 = u(f(v23) * f(s13) + -f(v47));
+        v50 = u(f(s12) * f(v50) + -f(v24));
+        v25 = u(f(s14) * f(v40));
+        v26 = u(1.0 - f(s14));
+        v24 = u(1.0 + f(v47));
+        v47 = u(1.0 + f(v50));
+        v47 = u(-f(s14) * f(v47) + f(v47));
+        v23 = u(f(v46) * f(v51) + f(v45));
+        v24 = u(f(v26) * f(v24) + f(v25));
+        v40 = u(f(v40) * f(s14) + f(v47));
+        v47 = u(1.0 - f(s12));
+        v46 = u(f(s12) * f(v49) + f(v47));
+        v47 = u(f(s12) * f(v48) + f(v47));
+        v45 = u(f(v26) * f(v46) + f(v25));
+        v46 = u(f(v26) * f(v47) + f(v25));
+    }
+    m0 = s16;
+    if (!(scc == 0u)) {
+        scc = int(vcc_lo) != int(0x2u) ? 1u : 0u;
+        if (!(scc == 0u)) {
+            if (exec_lo != 0u) {
+                v48 = 0x3f800000u;
+            }
+            scc = int(vcc_lo) != int(0x3u) ? 1u : 0u;
+            if (exec_lo != 0u) {
+                v47 = 0x3f800000u;
+                v25 = 0x3f800000u;
+                v26 = 0x3f800000u;
+            }
+            if (!(scc != 0u)) {
+                if (exec_lo != 0u) {
+                    v48 = u(f(v44) * f(v40));
+                    v47 = u(f(v2) * f(v45));
+                    v25 = u(f(v23) * f(v46));
+                    v26 = u(f(v43) * f(v24));
+                }
+            }
+        } else {
+            if (exec_lo != 0u) {
+                v48 = u(f(v44) * f(v43) + f(v40));
+                v47 = u(f(v2) * f(v43) + f(v45));
+                v25 = u(f(v23) * f(v43) + f(v46));
+                v26 = u(f(v43) + f(v24));
+            }
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v26 = u(1.0 - f(v43));
+            v48 = u(f(v44) * f(v43));
+            v47 = u(f(v2) * f(v43));
+            v25 = u(f(v23) * f(v43));
+            v48 = u(f(v26) * f(v40) + f(v48));
+            v47 = u(f(v26) * f(v45) + f(v47));
+            v25 = u(f(v26) * f(v46) + f(v25));
+            v26 = u(f(v24) * f(v26) + f(v43));
+        }
+    }
+    vcc_lo = s_bfe_u(s20, 0x30003u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s4 = m0;
+    m0 = vcc_lo;
+    if (exec_lo != 0u) {
+        v23 = u(clamp(max(0.0, f(v48)), 0.0, 1.0));
+    }
+    vcc_hi = 0x4u * vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x30009u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v2 = u(f(0x3e59b3d0u) * f(v23));
+        v24 = u(clamp(max(0.0, f(v47)), 0.0, 1.0));
+        v25 = u(clamp(max(0.0, f(v25)), 0.0, 1.0));
+        v26 = u(clamp(max(0.0, f(v26)), 0.0, 1.0));
+        v2 = u(f(v24) * f(0x3f371759u) + f(v2));
+        v2 = u(f(v25) * f(0x3d93dd98u) + f(v2));
+        v40 = u(f(v26) * f(v2));
+        switch (m0) {
+            case 0u: v43 = v35;
+            break;
+            case 1u: v43 = v36;
+            break;
+            case 2u: v43 = v37;
+            break;
+            case 3u: v43 = v38;
+            break;
+            case 4u: v43 = v39;
+            break;
+            case 5u: v43 = v40;
+            break;
+            case 6u: v43 = v41;
+            break;
+            case 7u: v43 = v42;
+            break;
+            default: v43 = 0u;
+            break;
+        }
+    }
+    m0 = s4;
+    s4 = vcc_lo * 0x10u;
+    {
+        uint r_out = s20 & 0x7u;
+        scc = r_out != 0u ? 1u : 0u;
+        vcc_lo = r_out;
+    }
+    {
+        uint o_at = s4 >> 2;
+        s4 = table_d7c[o_at + 0u];
+        s5 = table_d7c[o_at + 1u];
+        s6 = table_d7c[o_at + 2u];
+        s7 = table_d7c[o_at + 3u];
+    }
+    s16 = m0;
+    m0 = vcc_hi;
+    vcc_hi = 0x4u * vcc_lo;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v47 = v6;
+            break;
+            case 4u: v47 = v10;
+            break;
+            case 8u: v47 = v14;
+            break;
+            case 12u: v47 = v18;
+            break;
+            case 16u: v47 = v22;
+            break;
+            case 20u: v47 = v26;
+            break;
+            case 24u: v47 = v30;
+            break;
+            case 28u: v47 = v34;
+            break;
+            default: v47 = 0u;
+            break;
+        }
+        v50 = s5;
+        v50 = u(f(v47) * f(s5) + -f(v50));
+        v47 = s4;
+        switch (m0) {
+            case 0u: v45 = v3;
+            break;
+            case 4u: v45 = v7;
+            break;
+            case 8u: v45 = v11;
+            break;
+            case 12u: v45 = v15;
+            break;
+            case 16u: v45 = v19;
+            break;
+            case 20u: v45 = v23;
+            break;
+            case 24u: v45 = v27;
+            break;
+            case 28u: v45 = v31;
+            break;
+            default: v45 = 0u;
+            break;
+        }
+        v51 = u(1.0 - f(s4));
+        v47 = u(f(s4) * f(v45) + -f(v47));
+        switch (m0) {
+            case 0u: v46 = v4;
+            break;
+            case 4u: v46 = v8;
+            break;
+            case 8u: v46 = v12;
+            break;
+            case 12u: v46 = v16;
+            break;
+            case 16u: v46 = v20;
+            break;
+            case 20u: v46 = v24;
+            break;
+            case 24u: v46 = v28;
+            break;
+            case 28u: v46 = v32;
+            break;
+            default: v46 = 0u;
+            break;
+        }
+        v48 = u(f(s4) * f(v46) + f(v51));
+        v46 = u(1.0 - f(s6));
+        v49 = u(1.0 + f(v50));
+        v45 = u(f(s6) * f(v43));
+        v44 = u(1.0 + f(v47));
+        switch (m0) {
+            case 0u: v2 = v5;
+            break;
+            case 4u: v2 = v9;
+            break;
+            case 8u: v2 = v13;
+            break;
+            case 12u: v2 = v17;
+            break;
+            case 16u: v2 = v21;
+            break;
+            case 20u: v2 = v25;
+            break;
+            case 24u: v2 = v29;
+            break;
+            case 28u: v2 = v33;
+            break;
+            default: v2 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_lo;
+    vcc_lo = s_bfe_u(s21, 0x30006u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    s17 = vcc_lo * 0x10u;
+    s12 = table_d7c[(s17 >> 2) + 0u];
+    s13 = table_d7c[(s17 >> 2) + 1u];
+    s14 = table_d7c[(s17 >> 2) + 2u];
+    s15 = table_d7c[(s17 >> 2) + 3u];
+    vcc_lo = s_bfe_u(s21, 0x30003u);
+    scc = vcc_lo != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v41 = v35;
+            break;
+            case 1u: v41 = v36;
+            break;
+            case 2u: v41 = v37;
+            break;
+            case 3u: v41 = v38;
+            break;
+            case 4u: v41 = v39;
+            break;
+            case 5u: v41 = v40;
+            break;
+            case 6u: v41 = v41;
+            break;
+            case 7u: v41 = v42;
+            break;
+            default: v41 = 0u;
+            break;
+        }
+    }
+    m0 = vcc_hi;
+    if (exec_lo != 0u) {
+        switch (m0) {
+            case 0u: v50 = v3;
+            break;
+            case 4u: v50 = v7;
+            break;
+            case 8u: v50 = v11;
+            break;
+            case 12u: v50 = v15;
+            break;
+            case 16u: v50 = v19;
+            break;
+            case 20u: v50 = v23;
+            break;
+            case 24u: v50 = v27;
+            break;
+            case 28u: v50 = v31;
+            break;
+            default: v50 = 0u;
+            break;
+        }
+        v47 = s13;
+    }
+    scc = int(vcc_lo) != int(0x1u) ? 1u : 0u;
+    s16 = s16;
+    if (exec_lo != 0u) {
+        v51 = u(f(s4) * f(v2) + f(v51));
+        v44 = u(-f(s6) * f(v44) + f(v44));
+        v2 = u(f(v46) * f(v48) + f(v45));
+        switch (m0) {
+            case 0u: v48 = v5;
+            break;
+            case 4u: v48 = v9;
+            break;
+            case 8u: v48 = v13;
+            break;
+            case 12u: v48 = v17;
+            break;
+            case 16u: v48 = v21;
+            break;
+            case 20u: v48 = v25;
+            break;
+            case 24u: v48 = v29;
+            break;
+            case 28u: v48 = v33;
+            break;
+            default: v48 = 0u;
+            break;
+        }
+        v44 = u(f(s6) * f(v43) + f(v44));
+        v43 = u(f(v46) * f(v49) + f(v45));
+        switch (m0) {
+            case 0u: v49 = v4;
+            break;
+            case 4u: v49 = v8;
+            break;
+            case 8u: v49 = v12;
+            break;
+            case 12u: v49 = v16;
+            break;
+            case 16u: v49 = v20;
+            break;
+            case 20u: v49 = v24;
+            break;
+            case 24u: v49 = v28;
+            break;
+            case 28u: v49 = v32;
+            break;
+            default: v49 = 0u;
+            break;
+        }
+        switch (m0) {
+            case 0u: v27 = v6;
+            break;
+            case 4u: v27 = v10;
+            break;
+            case 8u: v27 = v14;
+            break;
+            case 12u: v27 = v18;
+            break;
+            case 16u: v27 = v22;
+            break;
+            case 20u: v27 = v26;
+            break;
+            case 24u: v27 = v30;
+            break;
+            case 28u: v27 = v34;
+            break;
+            default: v27 = 0u;
+            break;
+        }
+        v28 = s12;
+        v28 = u(f(s12) * f(v50) + -f(v28));
+        v47 = u(f(v27) * f(s13) + -f(v47));
+        v29 = u(1.0 + f(v28));
+        v30 = u(f(s14) * f(v41));
+        v50 = u(1.0 - f(s14));
+        v28 = u(1.0 + f(v47));
+        v29 = u(-f(s14) * f(v29) + f(v29));
+        v27 = u(f(v46) * f(v51) + f(v45));
+        v46 = u(1.0 - f(s12));
+        v45 = u(f(s12) * f(v49) + f(v46));
+        v46 = u(f(s12) * f(v48) + f(v46));
+        v46 = u(f(v50) * f(v46) + f(v30));
+        v28 = u(f(v50) * f(v28) + f(v30));
+    }
+    m0 = s16;
+    if (exec_lo != 0u) {
+        v29 = u(f(s14) * f(v41) + f(v29));
+        v41 = u(f(v50) * f(v45) + f(v30));
+    }
+    if (!(scc == 0u)) {
+        scc = int(vcc_lo) != int(0x2u) ? 1u : 0u;
+        if (!(scc == 0u)) {
+            if (exec_lo != 0u) {
+                v48 = 0x3f800000u;
+            }
+            scc = int(vcc_lo) != int(0x3u) ? 1u : 0u;
+            if (exec_lo != 0u) {
+                v47 = 0x3f800000u;
+                v45 = 0x3f800000u;
+                v30 = 0x3f800000u;
+            }
+            if (!(scc != 0u)) {
+                if (exec_lo != 0u) {
+                    v48 = u(f(v44) * f(v29));
+                    v47 = u(f(v2) * f(v41));
+                    v45 = u(f(v27) * f(v46));
+                    v30 = u(f(v43) * f(v28));
+                }
+            }
+        } else {
+            if (exec_lo != 0u) {
+                v48 = u(f(v44) * f(v43) + f(v29));
+                v47 = u(f(v2) * f(v43) + f(v41));
+                v45 = u(f(v27) * f(v43) + f(v46));
+                v30 = u(f(v43) + f(v28));
+            }
+        }
+    } else {
+        if (exec_lo != 0u) {
+            v30 = u(1.0 - f(v43));
+            v48 = u(f(v44) * f(v43));
+            v47 = u(f(v2) * f(v43));
+            v45 = u(f(v27) * f(v43));
+            v48 = u(f(v30) * f(v29) + f(v48));
+            v47 = u(f(v30) * f(v41) + f(v47));
+            v45 = u(f(v30) * f(v46) + f(v45));
+            v30 = u(f(v28) * f(v30) + f(v43));
+        }
+    }
+    if (exec_lo != 0u) {
+        v27 = u(clamp(max(0.0, f(v48)), 0.0, 1.0));
+        v2 = u(f(0x3e59b3d0u) * f(v27));
+        v28 = u(clamp(max(0.0, f(v47)), 0.0, 1.0));
+        v2 = u(f(v28) * f(0x3f371759u) + f(v2));
+        v29 = u(clamp(max(0.0, f(v45)), 0.0, 1.0));
+    }
+    vcc_hi = s_bfe_u(s20, 0x3001bu);
+    scc = vcc_hi != 0u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v2 = u(f(v29) * f(0x3d93dd98u) + f(v2));
+        v30 = u(clamp(max(0.0, f(v30)), 0.0, 1.0));
+    }
+    scc = vcc_hi < 0x7u ? 1u : 0u;
+    if (exec_lo != 0u) {
+        v41 = u(f(v30) * f(v2));
+        v43 = 0x3f800000u;
+        v44 = 0x3f800000u;
+        v47 = 0x3f800000u;
+    }
+    if (!(scc == 0u)) {
+        vcc_lo = s_bfe_u(s22, 0x1001eu);
+        scc = vcc_lo != 0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            v43 = u(float(vcc_lo));
+        }
+        vcc_lo = 0x4u * vcc_hi;
+        s4 = m0;
+        m0 = vcc_hi;
+        if (exec_lo != 0u) {
+            switch (m0) {
+                case 0u: v2 = v35;
+                break;
+                case 1u: v2 = v36;
+                break;
+                case 2u: v2 = v37;
+                break;
+                case 3u: v2 = v38;
+                break;
+                case 4u: v2 = v39;
+                break;
+                case 5u: v2 = v40;
+                break;
+                case 6u: v2 = v41;
+                break;
+                case 7u: v2 = v42;
+                break;
+                default: v2 = 0u;
+                break;
+            }
+        }
+        m0 = vcc_lo;
+        vcc_lo = s_bfe_u(s22, 0x1001fu);
+        scc = vcc_lo != 0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            v47 = u(f(v2) * f(v43));
+            v46 = u(float(vcc_lo));
+        }
+        s4 = s4;
+        if (exec_lo != 0u) {
+            switch (m0) {
+                case 0u: v43 = v3;
+                break;
+                case 4u: v43 = v7;
+                break;
+                case 8u: v43 = v11;
+                break;
+                case 12u: v43 = v15;
+                break;
+                case 16u: v43 = v19;
+                break;
+                case 20u: v43 = v23;
+                break;
+                case 24u: v43 = v27;
+                break;
+                case 28u: v43 = v31;
+                break;
+                default: v43 = 0u;
+                break;
+            }
+            switch (m0) {
+                case 0u: v44 = v4;
+                break;
+                case 4u: v44 = v8;
+                break;
+                case 8u: v44 = v12;
+                break;
+                case 12u: v44 = v16;
+                break;
+                case 16u: v44 = v20;
+                break;
+                case 20u: v44 = v24;
+                break;
+                case 24u: v44 = v28;
+                break;
+                case 28u: v44 = v32;
+                break;
+                default: v44 = 0u;
+                break;
+            }
+            switch (m0) {
+                case 0u: v45 = v5;
+                break;
+                case 4u: v45 = v9;
+                break;
+                case 8u: v45 = v13;
+                break;
+                case 12u: v45 = v17;
+                break;
+                case 16u: v45 = v21;
+                break;
+                case 20u: v45 = v25;
+                break;
+                case 24u: v45 = v29;
+                break;
+                case 28u: v45 = v33;
+                break;
+                default: v45 = 0u;
+                break;
+            }
+            v43 = u(f(v43) * f(v46) + f(v47));
+            v44 = u(f(v46) * f(v44) + f(v47));
+        }
+        m0 = s4;
+        if (exec_lo != 0u) {
+            v47 = u(f(v45) * f(v46) + f(v47));
+        }
+    }
+    if (exec_lo != 0u) {
+        v2 = 0x3f800000u;
+    }
+    vcc_hi = s_bfe_u(s20, 0x30018u);
+    scc = vcc_hi != 0u ? 1u : 0u;
+    scc = vcc_hi < 0x7u ? 1u : 0u;
+    if (!(scc == 0u)) {
+        vcc_lo = 0x4u * vcc_hi;
+        s4 = m0;
+        m0 = vcc_lo;
+        vcc_lo = s_bfe_u(s22, 0x1001du);
+        scc = vcc_lo != 0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            v3 = u(float(vcc_lo));
+        }
+        vcc_lo = s_bfe_u(s22, 0x1001cu);
+        scc = vcc_lo != 0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            switch (m0) {
+                case 0u: v2 = v6;
+                break;
+                case 4u: v2 = v10;
+                break;
+                case 8u: v2 = v14;
+                break;
+                case 12u: v2 = v18;
+                break;
+                case 16u: v2 = v22;
+                break;
+                case 20u: v2 = v26;
+                break;
+                case 24u: v2 = v30;
+                break;
+                case 28u: v2 = v34;
+                break;
+                default: v2 = 0u;
+                break;
+            }
+        }
+        m0 = vcc_hi;
+        if (exec_lo != 0u) {
+            v2 = u(f(v2) * f(v3));
+            v3 = u(float(vcc_lo));
+        }
+        s4 = s4;
+        if (exec_lo != 0u) {
+            switch (m0) {
+                case 0u: v4 = v35;
+                break;
+                case 1u: v4 = v36;
+                break;
+                case 2u: v4 = v37;
+                break;
+                case 3u: v4 = v38;
+                break;
+                case 4u: v4 = v39;
+                break;
+                case 5u: v4 = v40;
+                break;
+                case 6u: v4 = v41;
+                break;
+                case 7u: v4 = v42;
+                break;
+                default: v4 = 0u;
+                break;
+            }
+        }
+        m0 = s4;
+        if (exec_lo != 0u) {
+            v2 = u(f(v4) * f(v3) + f(v2));
+        }
+    }
+    vcc_lo = 0x34000000u;
+    {
+        uint c_out = exec_lo != 0u && (f(vcc_lo) > f(v2)) ? 1u : 0u;
+        vcc_lo = c_out;
+        vcc_hi = 0u;
+    }
+    {
+        uint m_out = ((vcc_lo & 1u) & (exec_lo & 1u));
+        scc = m_out != 0u ? 1u : 0u;
+        vcc_lo = m_out;
+        vcc_hi = 0u;
+    }
+    {
+        uint m_out = ((s28 & 1u) & (~(vcc_lo & 1u) & 1u));
+        scc = m_out != 0u ? 1u : 0u;
+        s28 = m_out;
+        s29 = 0u;
+    }
+    if (!(scc == 0u)) {
+        exec_lo = s28;
+        scc = 1u;
+        vcc_hi = s_bfe_u(s22, 0xe0004u);
+        scc = vcc_hi != 0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            v3 = u(attr0.w);
+        }
+        scc = vcc_hi > 0x0u ? 1u : 0u;
+        if (exec_lo != 0u) {
+            v3 = u(f(v3) * f(v2));
+        }
+        if (!(scc == 0u)) {
+            if (exec_lo != 0u) {
+                v2 = u(clamp(max(0.0, f(v3)), 0.0, 1.0));
+            }
+            vcc_lo = s_bfe_u(s22, 0x40012u);
+            scc = vcc_lo != 0u ? 1u : 0u;
+            if (exec_lo != 0u) {
+                v4 = 0x3f800000u;
+            }
+            if (!(scc == 0u)) {
+                scc = int(vcc_lo) != int(0x1u) ? 1u : 0u;
+                if (!(scc == 0u)) {
+                    if (exec_lo != 0u) {
+                        v2 = 0x3f800000u;
+                    }
+                    scc = int(vcc_lo) != int(0x2u) ? 1u : 0u;
+                    if (exec_lo != 0u) {
+                        v4 = v3;
+                    }
+                    if (!(scc == 0u)) {
+                        if (exec_lo != 0u) {
+                            v2 = 0x0u;
+                        }
+                        scc = int(vcc_lo) != int(0x3u) ? 1u : 0u;
+                        if (!(scc != 0u)) {
+                            if (exec_lo != 0u) {
+                                v0 = u(attr2.z);
+                            }
+                            vcc_lo = 0x3a83126fu;
+                            if (exec_lo != 0u) {
+                                v2 = u(clamp(f(vcc_lo) * f(v0), 0.0, 1.0));
+                            }
+                        }
+                    }
+                } else {
+                    if (exec_lo != 0u) {
+                        v2 = u(attr1.z);
+                        v2 = u(f(v2) * f(v2));
+                        v0 = u(attr1.w);
+                        v2 = u(f(v0) * f(v0) + f(v2));
+                        v2 = u(clamp(sqrt(f(v2)), 0.0, 1.0));
+                        v4 = v3;
+                    }
+                }
+            }
+            if (exec_lo != 0u) {
+                v0 = u(attr5.x);
+                v0 = abs_diff(vcc_hi, 0x0u) + v0;
+                v1 = v0 >> (0xbu & 31u);
+                v1 = v1 << (0x6u & 31u);
+                v1 = u(float(v1));
+                v2 = u(clamp(max(0.0, f(v2)), 0.0, 1.0));
+                v3 = 0x7ffu & v0;
+                v0 = u(f(v2) * f(0x427c0000u) + f(v1));
+                v2 = u(float(v3));
+                v3 = 0x3a000000u;
+            }
+            vcc_hi = 0x39800000u;
+            if (exec_lo != 0u) {
+                v1 = 0x3a800000u;
+            }
+            vcc_lo = 0x3a000000u;
+            if (exec_lo != 0u) {
+                v1 = u(clamp(f(v1) * f(v0) + f(vcc_lo), 0.0, 1.0));
+                v0 = u(clamp(f(v3) * f(v2) + f(vcc_hi), 0.0, 1.0));
+                {
+                    float4 t_out = PfxSampleLod(curve_texture, SMP_LINEAR_CLAMP, float2(f(v0), f(v1)), 0.0);
+                    v0 = u(t_out.x);
+                    v1 = u(t_out.y);
+                    v2 = u(t_out.z);
+                    v3 = u(t_out.w);
+                }
+                v43 = u(f(v0) * f(v43));
+                v44 = u(f(v44) * f(v1));
+                v47 = u(f(v47) * f(v2));
+                v3 = u(f(v4) * f(v3));
+            }
+        }
+        s0 = PfxWord(draw_block, uint(72));
+        s1 = PfxWord(draw_block, uint(73));
+        s2 = PfxWord(draw_block, uint(74));
+        s3 = PfxWord(draw_block, uint(75));
+        s4 = PfxWord(draw_block, uint(76));
+        s5 = PfxWord(draw_block, uint(77));
+        s6 = PfxWord(draw_block, uint(78));
+        s7 = PfxWord(draw_block, uint(79));
+        vcc_lo = 0x34000000u;
+        if (exec_lo != 0u) {
+            v0 = u(f(s7) * f(v3));
+        }
+        {
+            uint c_out = exec_lo != 0u && (f(vcc_lo) > f(v0)) ? 1u : 0u;
+            vcc_lo = c_out;
+            vcc_hi = 0u;
+        }
+        {
+            uint m_out = ((vcc_lo & 1u) & (exec_lo & 1u));
+            scc = m_out != 0u ? 1u : 0u;
+            vcc_lo = m_out;
+            vcc_hi = 0u;
+        }
+        {
+            uint m_out = ((s28 & 1u) & (~(vcc_lo & 1u) & 1u));
+            scc = m_out != 0u ? 1u : 0u;
+            s28 = m_out;
+            s29 = 0u;
+        }
+        if (!(scc == 0u)) {
+            exec_lo = s28;
+            scc = 1u;
+            if (exec_lo != 0u) {
+                v1 = u(1.0 - f(s0));
+                v2 = u(f(v0) * f(v43));
+                v3 = u(f(v0) * f(v44));
+                v4 = u(f(v0) * f(v47));
+                v0 = u(clamp(f(v0) * f(v1), 0.0, 1.0));
+                v1 = packHalf2x16(float2(f(v2), f(v3)));
+                v0 = packHalf2x16(float2(f(v4), f(v0)));
+            }
+            exec_lo = s28;
+            if (exec_lo == 0u) discard;
+            color0 = float4(unpackHalf2x16(v1), unpackHalf2x16(v0));
+            return;
+        }
+    }
+    exec_lo = 0u;
+    if (exec_lo == 0u) discard;
+    color0 = float4(unpackHalf2x16(0u), unpackHalf2x16(0u));
+    return;
+}
+
+PfxPsOut main(PfxPsIn inp) {
+    pfx_frag_coord = inp.position;
+    pfx_frag_depth = inp.position.z;
+    pfx_front_facing = true;
+    draw_index = inp.draw_index;
+    attr0 = inp.loc0;
+    attr1 = inp.loc2;
+    attr2 = inp.loc3;
+    attr3 = inp.loc4;
+    attr4 = inp.loc5;
+    attr5 = inp.loc10;
+    color0 = float4(0.0, 0.0, 0.0, 0.0);
+    PfxProgram();
+    PfxPsOut o;
+    o.color0 = color0;
+    return o;
+}
