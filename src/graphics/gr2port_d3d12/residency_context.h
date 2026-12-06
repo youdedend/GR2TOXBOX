@@ -11,6 +11,7 @@ struct ResidencyContext {
     ArenaSet* arenas = nullptr;
     BindlessHeap* heap = nullptr;
     RootSignature* root = nullptr;
+    PipelineCache* pipelines = nullptr;
     u64 completed = 0;
 };
 struct UploadBuffer {

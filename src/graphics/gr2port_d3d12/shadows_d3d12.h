@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <functional>
 #include "graphics/gr2port_d3d12/command.h"
 #include "graphics/gr2port_d3d12/core_state.h"
 #include "graphics/gr2port_d3d12/pipeline.h"
@@ -22,8 +23,10 @@ class Shadows {
     Pipeline* Get(CoreState::ShadowKey);
 
 public:
+    using ExtraCastersFn = std::function<void(CommandList&, u32 cascade, s32 constant, float slope)>;
     bool Start(CoreTargets&);
-    void Record(CommandList&, const Scene::Header&, const u8*, u64);
+    void Record(CommandList&, const Scene::Header&, const u8*, u64,
+                const ExtraCastersFn& extra = {});
     CoreState::TextureRoot Textures() const {
         return {srvs_[0].index, srvs_[1].index, srvs_[0].index, srvs_[1].index};
     }

@@ -398,6 +398,9 @@ void Record(D3D12::CommandList& cmd, const Scene::Header& h, u64 address) {
 u64 GridAddress() {
     return D3D12::Residency::Pack(g_grid.ref.arena, g_grid.ref.offset);
 }
+void SkinningTo(D3D12::CommandList& cmd, D3D12_RESOURCE_STATES state) {
+    To(cmd, state);
+}
 Stats TakeStats() {
     Stats s = g_stats;
     s.pending = g_no_room.exchange(0);

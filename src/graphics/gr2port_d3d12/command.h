@@ -129,6 +129,9 @@ struct CommandList {
         /// clear it and binds it read-only, so the depth test still works and
         /// the contents survive.
         bool read_only = false;
+        bool do_clear = true;
+        bool clear_stencil = false;
+        u8 stencil_clear = 0;
         u8 stencil_reference = 0;
     };
 

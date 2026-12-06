@@ -108,7 +108,8 @@ Pipeline* Shadows::Get(CoreState::ShadowKey key) {
     free->fence = fence;
     return &free->pipeline;
 }
-void Shadows::Record(CommandList& cmd, const Scene::Header& h, const u8* data, u64 address) {
+void Shadows::Record(CommandList& cmd, const Scene::Header& h, const u8* data, u64 address,
+                     const ExtraCastersFn& extra) {
     auto& t = *t_;
     auto& c = *t.context;
     t.Bind(cmd);
@@ -131,49 +132,58 @@ void Shadows::Record(CommandList& cmd, const Scene::Header& h, const u8* data, u
         cmd.list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 0, nullptr);
         cmd.list->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
         cmd.SetViewport(sizes_[cascade < 2 ? 0 : 1], sizes_[cascade < 2 ? 0 : 1]);
-        if (!draw_ || !index || h.casters > Scene::g_room.casters ||
-            !(h.cascades & (1u << cascade)))
+        if (!draw_ || !(h.cascades & (1u << cascade)))
             continue;
-        for (u32 list = 0; list < Scene::CasterLists; ++list) {
-            const u32 count = h.caster_commands[cascade][list];
-            if (!count || count > Scene::CasterCommands())
-                continue;
-            auto* pipeline =
-                Get(CoreState::Bias(list, h.depth_bias[cascade][0], h.depth_bias[cascade][1]));
-            if (!pipeline)
-                continue;
-            cmd.SetPipeline(*pipeline);
-            const u64 first = Scene::FirstCasterCommand(h, cascade, list);
-            if (first + count >
-                u64(Scene::Cascades) * Scene::CasterRegions() * Scene::CasterCommands())
-                continue;
-            for (u32 i = 0; i < count; ++i) {
-                Scene::Command draw{};
-                std::memcpy(&draw,
-                            data + Scene::CasterCommandsOffset() + (first + i) * sizeof(draw),
-                            sizeof(draw));
-                if (!draw.index_count || draw.first_index > indices ||
-                    draw.index_count > indices - draw.first_index ||
-                    draw.first_instance >= h.casters ||
-                    draw.instance_count > h.casters - draw.first_instance)
+        if (index && h.casters <= Scene::g_room.casters) {
+            const D3D12_INDEX_BUFFER_VIEW ib{index->GetGPUVirtualAddress(), u32(indices * 2),
+                                             DXGI_FORMAT_R16_UINT};
+            cmd.SetIndexBuffer(ib);
+            for (u32 list = 0; list < Scene::CasterLists; ++list) {
+                const u32 count = h.caster_commands[cascade][list];
+                if (!count || count > Scene::CasterCommands())
                     continue;
-                for (u32 j = 0; j < draw.instance_count; ++j) {
-                    const u32 base = draw.first_instance + j;
-                    Scene::Caster caster{};
-                    std::memcpy(&caster, data + Scene::CastersOffset() + u64(base) * sizeof(caster),
-                                sizeof(caster));
-                    if (caster.table >= Scene::CasterTables ||
-                        !CoreState::Streams(caster.vertices, caster.stride, caster.skin,
-                                            caster.palette, caster.bones, limits))
+                auto* pipeline =
+                    Get(CoreState::Bias(list, h.depth_bias[cascade][0], h.depth_bias[cascade][1]));
+                if (!pipeline)
+                    continue;
+                cmd.SetPipeline(*pipeline);
+                const u64 first = Scene::FirstCasterCommand(h, cascade, list);
+                if (first + count >
+                    u64(Scene::Cascades) * Scene::CasterRegions() * Scene::CasterCommands())
+                    continue;
+                for (u32 i = 0; i < count; ++i) {
+                    Scene::Command draw{};
+                    std::memcpy(&draw,
+                                data + Scene::CasterCommandsOffset() + (first + i) * sizeof(draw),
+                                sizeof(draw));
+                    if (!draw.index_count || draw.first_index > indices ||
+                        draw.index_count > indices - draw.first_index ||
+                        draw.first_instance >= h.casters ||
+                        draw.instance_count > h.casters - draw.first_instance)
                         continue;
-                    const CoreState::ShadowRoot root{
-                        CoreState::Unpack(address + Scene::CastersOffset()),
-                        CoreState::Unpack(address + Scene::ShadowsOffset), cascade, base};
-                    cmd.SetDrawConstants(&root, sizeof(root));
-                    cmd.list->DrawIndexedInstanced(draw.index_count, 1, draw.first_index,
-                                                   draw.vertex_offset, 0);
+                    for (u32 j = 0; j < draw.instance_count; ++j) {
+                        const u32 base = draw.first_instance + j;
+                        Scene::Caster caster{};
+                        std::memcpy(&caster,
+                                    data + Scene::CastersOffset() + u64(base) * sizeof(caster),
+                                    sizeof(caster));
+                        if (caster.table >= Scene::CasterTables ||
+                            !CoreState::Streams(caster.vertices, caster.stride, caster.skin,
+                                                caster.palette, caster.bones, limits))
+                            continue;
+                        const CoreState::ShadowRoot root{
+                            CoreState::Unpack(address + Scene::CastersOffset()),
+                            CoreState::Unpack(address + Scene::ShadowsOffset), cascade, base};
+                        cmd.SetDrawConstants(&root, sizeof(root));
+                        cmd.list->DrawIndexedInstanced(draw.index_count, 1, draw.first_index,
+                                                       draw.vertex_offset, 0);
+                    }
                 }
             }
+        }
+        if (extra) {
+            const auto bias = CoreState::Bias(0, h.depth_bias[cascade][0], h.depth_bias[cascade][1]);
+            extra(cmd, cascade, bias.constant, bias.slope);
         }
     }
     cmd.list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);

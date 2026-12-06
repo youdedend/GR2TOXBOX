@@ -262,6 +262,35 @@ bool CreateRootSignature(Device& device, RootSignature& out) {
                      HresultToString(hr));
         return false;
     }
+
+    D3D12_INDIRECT_ARGUMENT_DESC draw_arg{};
+    draw_arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    D3D12_COMMAND_SIGNATURE_DESC draw_sig{};
+    draw_sig.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
+    draw_sig.NumArgumentDescs = 1;
+    draw_sig.pArgumentDescs = &draw_arg;
+    hr = device.device->CreateCommandSignature(&draw_sig, nullptr,
+                                               IID_PPV_ARGS(out.draw_signature.GetAddressOf()));
+    if (FAILED(hr)) {
+        LOG_CRITICAL(Graphics, "D3D12 pipeline: CreateCommandSignature(draw) failed: {}",
+                     HresultToString(hr));
+        return false;
+    }
+
+    D3D12_INDIRECT_ARGUMENT_DESC dispatch_arg{};
+    dispatch_arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+    D3D12_COMMAND_SIGNATURE_DESC dispatch_sig{};
+    dispatch_sig.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS);
+    dispatch_sig.NumArgumentDescs = 1;
+    dispatch_sig.pArgumentDescs = &dispatch_arg;
+    hr = device.device->CreateCommandSignature(&dispatch_sig, nullptr,
+                                               IID_PPV_ARGS(out.dispatch_signature.GetAddressOf()));
+    if (FAILED(hr)) {
+        LOG_CRITICAL(Graphics, "D3D12 pipeline: CreateCommandSignature(dispatch) failed: {}",
+                     HresultToString(hr));
+        return false;
+    }
+
     LOG_INFO(Graphics,
              "D3D12 pipeline: root signature created ({} bytes of root constants, {} "
              "descriptor tables)",
@@ -291,6 +320,7 @@ u64 PipelineCache::HashGraphics(const GraphicsPipelineDesc& desc) {
     hash = HashScalar(hash, static_cast<u64>(desc.depth_format));
     hash = HashScalar(hash, desc.sample_count);
     hash = HashScalar(hash, static_cast<u64>(desc.topology));
+    hash = HashScalar(hash, static_cast<u64>(desc.ia_topology));
     hash = HashScalar(hash, desc.patch_control_points);
     hash = HashScalar(hash, static_cast<u64>(desc.cull));
     hash = HashScalar(hash, desc.front_counter_clockwise ? 1u : 0u);
@@ -407,6 +437,11 @@ bool CreateGraphicsPipeline(ID3D12Device8* device, const RootSignature& root,
     }
 
     out.patch_control_points=desc.hs.empty()?0:desc.patch_control_points;
+    out.ia_topology = desc.hs.empty()
+                          ? desc.ia_topology
+                          : static_cast<D3D_PRIMITIVE_TOPOLOGY>(
+                                D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST +
+                                desc.patch_control_points - 1u);
     out.vs = desc.vs;
     out.ps = desc.ps;
     out.gs = desc.gs;
@@ -446,6 +481,8 @@ bool CreateComputePipeline(ID3D12Device8* device, const RootSignature& root,
     out.hs = {};
     out.ds = {};
     out.cs = cs;
+    out.patch_control_points = 0;
+    out.ia_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
     out.hash = PipelineCache::HashCompute(cs);
     Blackbox::PsoCreated(out.hash);
     return true;

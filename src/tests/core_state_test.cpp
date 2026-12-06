@@ -4,6 +4,8 @@
 #include <cstring>
 #include <limits>
 #include "graphics/gr2port_d3d12/core_state.h"
+#include "graphics/gr2port_d3d12/pfx_shader_layout.h"
+#include "graphics/gr2port_d3d12/shader_batch_layout.h"
 using namespace Gr2Port;
 using namespace Gr2Port::D3D12;
 int main() {
@@ -78,6 +80,8 @@ int main() {
     cmd.first_instance = 0;
     cmd.first_index = ~0u;
     assert(!Ready(d, cmd, 1, 13, 1, false));
+    static_assert(sizeof(PfxLayout::ParticleDrawPacket) == 96);
+    static_assert(PfxLayout::EncodePacketRef({3u, 0x2200u}) == ((u64{3} << 32) | 0x2200u));
     std::puts(
         "Core 3D roots/word order/reverse-Z/geometry, deformer and skin readiness bounds passed");
 }

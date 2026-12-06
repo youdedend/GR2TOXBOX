@@ -6,20 +6,25 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "graphics/gr2port_d3d12/arena.h"
 #include "graphics/gr2port_d3d12/shader_batch_layout.h"
 
 namespace Gr2Port::D3D12::PfxLayout {
 
 using Ref = ShaderBatch::Ref;
 
-/// Encodes an ArenaRef as the 64-bit packet value expected by PfxLoadRef:
+/// Encodes an ArenaRef / Ref as the 64-bit packet value expected by PfxLoadRef:
 /// low 32 bits = byte offset, high 32 bits = arena index.
-[[nodiscard]] constexpr std::uint64_t EncodePacketRef(ArenaRef r) noexcept {
+[[nodiscard]] constexpr std::uint64_t EncodePacketRef(Ref r) noexcept {
     return (static_cast<std::uint64_t>(r.arena) << 32u) | static_cast<std::uint64_t>(r.offset);
 }
 
-[[nodiscard]] constexpr Ref ToRootRef(ArenaRef r) noexcept {
+template <typename R>
+[[nodiscard]] constexpr std::uint64_t EncodePacketRef(R r) noexcept {
+    return (static_cast<std::uint64_t>(r.arena) << 32u) | static_cast<std::uint64_t>(r.offset);
+}
+
+template <typename R>
+[[nodiscard]] constexpr Ref ToRootRef(R r) noexcept {
     return Ref{r.arena, r.offset};
 }
 

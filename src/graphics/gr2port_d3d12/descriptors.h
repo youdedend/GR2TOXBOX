@@ -134,6 +134,9 @@ public:
     /// Writes a texture SRV into an allocated slot.
     void WriteTexture(DescriptorSlot slot, ID3D12Resource* resource,
                       const D3D12_SHADER_RESOURCE_VIEW_DESC& desc);
+    /// Writes a texture UAV (RWTexture2D / RWTexture3D) into an allocated slot.
+    void WriteTextureUav(DescriptorSlot slot, ID3D12Resource* resource,
+                         const D3D12_UNORDERED_ACCESS_VIEW_DESC& desc);
     /// Writes a buffer SRV (ByteAddressBuffer for the unified arena) into a slot.
     void WriteBuffer(DescriptorSlot slot, ID3D12Resource* resource, u64 first_element,
                      u32 num_elements, u32 stride);

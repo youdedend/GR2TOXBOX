@@ -36,29 +36,4 @@ namespace Upscaler {
 Extent RenderSize(u32 width, u32 height) { return {width, height}; }
 } // namespace Upscaler
 
-
-// ---------------------------------------------------------------------------
-// Particle curves
-// ---------------------------------------------------------------------------
-
-namespace Particles {
-
-void QueueCurve(u32 destination, u32 columns, VAddr texels, u32 pitch) {
-    (void)destination;
-    (void)columns;
-    (void)texels;
-    (void)pitch;
-    // The particle capture gathers these into a curve texture the particle shaders
-    // sample. There is no such texture yet. Unlike the hook bodies above this is
-    // called once per curve the game queues rather than once per frame, so the count
-    // is worth keeping: it says how much the consuming pass owes once it exists.
-    static std::atomic<u64> curves{0};
-    const u64 seen = curves.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (seen == 1 || seen % 256 == 0) {
-        LOG_DEBUG(Graphics, "GR2port/D3D12: {} particle curves queued and dropped", seen);
-    }
-}
-
-} // namespace Particles
-
 } // namespace Gr2Port

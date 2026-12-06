@@ -67,6 +67,7 @@ struct Surface {
     D3D12::Device device;
     D3D12::CommandRing ring;
     D3D12::RootSignature root;
+    D3D12::PipelineCache pipelines;
     D3D12::BindlessHeap heap;
     D3D12::ImGuiGpu imgui;
     // Destroy resources before their allocator (members destruct in reverse order).
@@ -88,17 +89,19 @@ struct Surface {
     bool AttachScene() {
         const D3D12::ArenaDesc descriptions[]{
             {D3D12::ArenaKind::Geometry,256_MB,false,false},
-            {D3D12::ArenaKind::Scratch,16_MB,true,false},
-            {D3D12::ArenaKind::Scene,SceneRing::Slots*SceneRing::SlotBytes(),false,true},
+            {D3D12::ArenaKind::Scratch,32_MB,true,false},
+            {D3D12::ArenaKind::Scene,SceneRing::Slots*SceneRing::SlotBytes()+64_KB,false,true},
             {D3D12::ArenaKind::Skinning,16_MB,true,false},
+            {D3D12::ArenaKind::Particles,96_MB,true,false},
         };
-        if (!allocator.Create(device) || !arenas.Create(device,allocator,heap,descriptions))return false;
-        residency={&device,&allocator,&arenas,&heap,&root,0};
+        if (!pipelines.Create(device,root) || !allocator.Create(device) ||
+            !arenas.Create(device,allocator,heap,descriptions))return false;
+        const auto storage=arenas.Allocate(D3D12::ArenaKind::Scene,SceneRing::Slots*SceneRing::SlotBytes());
+        if (!storage.cpu || storage.size != SceneRing::Slots*SceneRing::SlotBytes()) return false;
+        residency={&device,&allocator,&arenas,&heap,&root,&pipelines,0};
         if(!Meshes::Start(residency)||!Gr2Port::Textures::Start(residency)||
            !ui.Start(residency,device.swapchain_format,GamePatches::AspectRatio())||
            !core.Start(residency)||!world.Start(core)||!look.Start(core))return false;
-        const auto storage=arenas.Allocate(D3D12::ArenaKind::Scene,SceneRing::Slots*SceneRing::SlotBytes());
-        if (!storage.cpu || storage.size != SceneRing::Slots*SceneRing::SlotBytes()) return false;
         // Serialized scene addresses are offset-low / arena-high, not GPU VAs.
         const u64 address = (u64(storage.ref.arena) << 32) | storage.ref.offset;
         SceneRing::Attach(storage.cpu, address);
@@ -125,7 +128,7 @@ struct Surface {
         retained.DrainAfterIdle([](u32 slot){SceneRing::Release(slot);});
         if (attached) SceneRing::Attach(nullptr, 0);
         look.Stop(); world.Stop(); core.Stop(); ui.Stop(); Gr2Port::Textures::Stop(); Meshes::Stop();
-        imgui.Destroy(); arenas.Destroy(); allocator.Destroy();
+        pipelines.Destroy(); imgui.Destroy(); arenas.Destroy(); allocator.Destroy();
         ring.Destroy(); heap.Destroy();
         if(device.timeline_event) CloseHandle(device.timeline_event);
     }
@@ -223,14 +226,23 @@ bool Tick() {
                 if(ui_ok&&!header.ui.only){
                     const auto extent=s.ui.WorldExtent(header);
                     if(extent.width){
-                        ui_ok=s.core.Resize(extent.width,extent.height);
+                        ui_ok=s.core.Resize(extent.width,extent.height)&&
+                              s.world.Resize(extent.width,extent.height)&&
+                              s.look.Resize(extent.width,extent.height);
+                        const u32 fslot=s.ring.CurrentFrameIndex();
+                        const u64 pkt_off=D3D12::Residency::Offset(packet.address);
                         if(ui_ok){
                             Deformers::Update(list,submission,completed,header.frame);
-                            ui_ok=s.world.Record(list,header,packet.data,packet.address,s.ring.CurrentFrameIndex());
+                            ui_ok=s.world.Record(list,header,packet.data,packet.address,pkt_off,fslot,submission,
+                                                 [&](D3D12::CommandList& cmd){s.look.RecordSky(cmd,header,packet.address);});
                         }
                         if(ui_ok){
-                            s.look.RecordSky(list,header,packet.address);
-                            s.look.RecordPost(list,packet.address);
+                            s.look.RecordPost(list,header,packet.data,packet.address,
+                                              s.world.VelocityRawSrv(),s.world.VelocityTexSrv(),
+                                              s.world.CharacterDepthSrv(),
+                                              [&](D3D12::CommandList& cmd,u32 bw,u32 bh){
+                                                  s.world.RecordCharacterGlow(cmd,header,packet.data,packet.address,fslot,bw,bh);
+                                              });
                             const auto target=s.ui.BeginWorld(list,header);
                             if(target.width)s.look.RecordComposite(list,packet.address,target.width,target.height);
                             s.ui.EndWorld(list);

@@ -33,6 +33,18 @@ target_sources(gr2port PRIVATE
     ${GR2_D3D12_DIR}/point_lights_d3d12.h
     ${GR2_D3D12_DIR}/shadows_d3d12.cpp
     ${GR2_D3D12_DIR}/shadows_d3d12.h
+    ${GR2_D3D12_DIR}/vegetation_d3d12.cpp
+    ${GR2_D3D12_DIR}/vegetation_d3d12.h
+    ${GR2_D3D12_DIR}/forward_passes_d3d12.cpp
+    ${GR2_D3D12_DIR}/forward_passes_d3d12.h
+    ${GR2_D3D12_DIR}/effects_enemies_d3d12.cpp
+    ${GR2_D3D12_DIR}/effects_enemies_d3d12.h
+    ${GR2_D3D12_DIR}/lighting_aux_d3d12.cpp
+    ${GR2_D3D12_DIR}/lighting_aux_d3d12.h
+    ${GR2_D3D12_DIR}/post_fx_d3d12.cpp
+    ${GR2_D3D12_DIR}/post_fx_d3d12.h
+    ${GR2_D3D12_DIR}/particles_d3d12.cpp
+    ${GR2_D3D12_DIR}/particles_d3d12.h
     ${GR2_D3D12_DIR}/look_d3d12.cpp
     ${GR2_D3D12_DIR}/look_d3d12.h
     ${GR2_D3D12_DIR}/core_state.h

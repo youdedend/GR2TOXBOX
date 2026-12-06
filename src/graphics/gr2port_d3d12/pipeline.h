@@ -43,6 +43,8 @@ namespace Gr2Port::D3D12 {
 struct RootSignature {
     ComPtr<ID3D12RootSignature> signature;
     ComPtr<ID3DBlob> blob;
+    ComPtr<ID3D12CommandSignature> draw_signature;
+    ComPtr<ID3D12CommandSignature> dispatch_signature;
 
     [[nodiscard]] bool IsValid() const noexcept {
         return signature != nullptr;
@@ -137,6 +139,7 @@ struct GraphicsPipelineDesc {
     u32 sample_count = 1;
 
     D3D12_PRIMITIVE_TOPOLOGY_TYPE topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    D3D_PRIMITIVE_TOPOLOGY ia_topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     /// One for triangles and lines; the tessellator's patch size for a hull
     /// shader; 1 for points.
     u32 patch_control_points = 0;
@@ -191,6 +194,7 @@ struct Pipeline {
     std::span<const u8> cs;
     u64 hash = 0;
     u32 patch_control_points = 0;
+    D3D_PRIMITIVE_TOPOLOGY ia_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 
     [[nodiscard]] bool IsValid() const noexcept {
         return state != nullptr;

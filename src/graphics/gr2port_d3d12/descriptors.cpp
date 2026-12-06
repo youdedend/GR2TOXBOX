@@ -159,6 +159,15 @@ void BindlessHeap::WriteTexture(DescriptorSlot slot, ID3D12Resource* resource,
                                       AdvanceCpu(srv_cpu_base_, srv_increment_, slot.index));
 }
 
+void BindlessHeap::WriteTextureUav(DescriptorSlot slot, ID3D12Resource* resource,
+                                   const D3D12_UNORDERED_ACCESS_VIEW_DESC& desc) {
+    if (!slot || device_ == nullptr) {
+        return;
+    }
+    device_->CreateUnorderedAccessView(resource, nullptr, &desc,
+                                       AdvanceCpu(srv_cpu_base_, srv_increment_, slot.index));
+}
+
 void BindlessHeap::WriteBuffer(DescriptorSlot slot, ID3D12Resource* resource, u64 first_element,
                                u32 num_elements, u32 stride) {
     if (!slot || device_ == nullptr) {

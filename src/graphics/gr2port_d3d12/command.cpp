@@ -78,9 +78,13 @@ void CommandList::SetRootSignature(const RootSignature& root) const {
 void CommandList::SetPipeline(const Pipeline& pipeline) const {
     if (list && pipeline.IsValid()) {
         list->SetPipelineState(pipeline.state.Get());
-        if(pipeline.patch_control_points) list->IASetPrimitiveTopology(
-            static_cast<D3D_PRIMITIVE_TOPOLOGY>(D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST+
-                                              pipeline.patch_control_points-1u));
+        if (pipeline.ia_topology != D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
+            list->IASetPrimitiveTopology(pipeline.ia_topology);
+        } else if (pipeline.patch_control_points) {
+            list->IASetPrimitiveTopology(static_cast<D3D_PRIMITIVE_TOPOLOGY>(
+                D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + pipeline.patch_control_points -
+                1u));
+        }
         Blackbox::Pso(pipeline.hash);
     }
 }
@@ -225,16 +229,19 @@ void CommandList::BeginRenderPass(const RenderTarget* targets, u32 target_count,
     }
     if (depth && depth->resource) {
         list->OMSetStencilRef(depth->stencil_reference);
-        if (!depth->read_only) {
+        if (!depth->read_only && depth->do_clear) {
             // A bitwise OR of two enumerators is an int, so the cast is required
             // rather than cosmetic.
+            const bool want_stencil = depth->clear_stencil || depth->stencil_reference != 0;
+            const u8 stencil_val = depth->clear_stencil ? depth->stencil_clear
+                                                        : depth->stencil_reference;
             const D3D12_CLEAR_FLAGS flags =
-                depth->stencil_reference != 0
+                want_stencil
                     ? static_cast<D3D12_CLEAR_FLAGS>(D3D12_CLEAR_FLAG_DEPTH |
                                                      D3D12_CLEAR_FLAG_STENCIL)
                     : D3D12_CLEAR_FLAG_DEPTH;
             list->ClearDepthStencilView(depth_handle, flags, depth->clear,
-                                        depth->stencil_reference, 0, nullptr);
+                                        stencil_val, 0, nullptr);
         }
     }
 }
