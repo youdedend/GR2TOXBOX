@@ -72,6 +72,8 @@ enum class Result {
     // The entry holds neither the expected instructions nor a jump.
     Mismatch,
     NoRoom,
+    // The host refused to open the sealed code page for the write; nothing was written.
+    Refused,
 };
 
 /// Calls observer(id, ...) at each call of the function at entry, before it runs. The observer

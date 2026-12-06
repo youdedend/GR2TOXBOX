@@ -13,6 +13,7 @@
 #include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
 #include "core/signals.h"
+#include "core/uwp_wx.h"
 
 #include "graphics/gr2port/fault_report.h"
 
@@ -60,6 +61,13 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     bool static_protection_exception = false; // Windows static guest red-zone protection
     switch (code) {
     case EXCEPTION_ACCESS_VIOLATION: {
+        // Another thread is rewriting the page this one tried to fetch from: its execute
+        // right is dropped while the patch is written. Wait for the W^X window to close and
+        // retry the instruction; nothing else is wrong with it.
+        if (pExp->ExceptionRecord->ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT &&
+            Core::Wx::WaitForPatchWindow(pExp->ExceptionRecord->ExceptionInformation[1], 100)) {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         guest_info._si_signo = POSIX_SIGSEGV;
         guest_info._si_code = POSIX_SEGV_MAPERR;
         static_protection_exception = true; // Windows static guest red-zone protection
@@ -296,6 +304,12 @@ void SignalHandler(int sig, siginfo_t* info, void* raw_context) {
     case SIGBUS: {
         const bool is_write = Common::IsWriteError(raw_context);
         const bool is_exec = Common::IsExecuteError(raw_context);
+        // Another thread is rewriting the page this one tried to fetch from; see the
+        // Windows handler above.
+        if (is_exec &&
+            Core::Wx::WaitForPatchWindow(reinterpret_cast<u64>(info->si_addr), 100)) {
+            return;
+        }
         if (!signals->DispatchAccessViolation(raw_context, info->si_addr)) {
             // The guest's own handler runs with guest signals deliverable again.
             sigset_t guest_signal;

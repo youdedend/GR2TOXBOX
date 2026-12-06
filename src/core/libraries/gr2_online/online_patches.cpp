@@ -18,44 +18,9 @@
 #include "core/tls.h"
 #include "core/uwp_wx.h"
 
-// The only platform code of this folder. Gives the host pages that hold [addr, addr + size) read
-// and write access, and execute access too when asked. False when the host refused.
-#ifdef _WIN32
-#include <windows.h>
-#if defined(GR2_XBOX_UWP)
-#include <memoryapi.h>
-#endif
-#else
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
-
-static bool HostProtect(u64 addr, u64 size, bool execute) {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const u64 page = info.dwPageSize;
-#else
-    const u64 page = static_cast<u64>(sysconf(_SC_PAGESIZE));
-#endif
-    const u64 begin = addr & ~(page - 1);
-    const u64 end = (addr + size + page - 1) & ~(page - 1);
-#if defined(GR2_XBOX_UWP)
-    if (execute) {
-        return Core::Wx::OpenForPatch(reinterpret_cast<void*>(addr), size);
-    }
-    ULONG old = 0;
-    return VirtualProtectFromApp(reinterpret_cast<void*>(begin), end - begin, PAGE_READWRITE,
-                                 &old) != FALSE;
-#elif defined(_WIN32)
-    DWORD old;
-    return VirtualProtect(reinterpret_cast<void*>(begin), end - begin,
-                          execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, &old) != 0;
-#else
-    return mprotect(reinterpret_cast<void*>(begin), end - begin,
-                    PROT_READ | PROT_WRITE | (execute ? PROT_EXEC : 0)) == 0;
-#endif
-}
+// Every change of host page protection in this folder goes through Core::Wx, which never asks
+// for a page that is writable and executable at once: code is opened read-write for the write
+// and sealed execute-read again, and the stub page is filled while writable and sealed once.
 
 namespace Libraries::Gr2Online::Patches {
 
@@ -121,10 +86,6 @@ constexpr Site Sites[] = {
 char race_name[17]{};
 char treasure_name[20]{};
 
-// Code the rerouted sites jump to: one stub of at most 28 bytes each, 32 bytes apart.
-alignas(16) u8 race_stub[32];
-alignas(16) u8 treasure_stub[64];
-
 // A site that is rerouted through a stub, so that a register holds the address of the player's
 // name when the game goes on. The site becomes "movabs via, stub; jmp via", filled up with nop.
 // The stub repeats the instructions that made room for the jump, loads the name register and
@@ -139,7 +100,6 @@ struct NameSite {
     u8 name_reg;                // register the game takes the name from
     const char* name;           // one of the two buffers above
     u64 target;                 // where the stub goes on
-    u8* stub;                   // 32 bytes of a stub buffer
 };
 
 constexpr u8 RaceTail[] = {0x5b, 0x41, 0x5e, 0x5d,       // pop rbx; pop r14; pop rbp
@@ -162,17 +122,17 @@ constexpr NameSite NameSites[] = {
     // this row only, in a tail call of strncpy(row text, name, 16); the stub gives it the
     // player's name in rsi. The rows of the rivals do not pass here. The jump takes the 9 bytes
     // of the tail and 3 of the 5 padding bytes that follow it.
-    {"own name in the race list", 0xed2ca2, RaceTail, 12, Rax, RacePops, Rsi, race_name, 0x14fd320,
-     race_stub},
+    {"own name in the race list", 0xed2ca2, RaceTail, 12, Rax, RacePops, Rsi, race_name,
+     0x14fd320},
     // The dialog that confirms sending a treasure hint builds its name label from a global
     // Online ID that holds the poster of the last hint received, not the player. These are the
     // two places that build the label for this dialog and for no other screen; both load the
     // address of that global into rcx, and the stub loads the player's name instead. The cmovne
     // of the first site is repeated before anything changes the flags it reads.
     {"own name on the treasure send dialog, site 0", 0x109468c, TreasureLoad0, 13, Rcx,
-     TreasureReplay0, Rcx, treasure_name, 0x1094699, treasure_stub},
+     TreasureReplay0, Rcx, treasure_name, 0x1094699},
     {"own name on the treasure send dialog, site 1", 0x1095387, TreasureLoad1, 12, Rcx,
-     TreasureReplay1, Rcx, treasure_name, 0x1095393, treasure_stub + 32},
+     TreasureReplay1, Rcx, treasure_name, 0x1095393},
 };
 
 // The game frees through one import of its C library, sceLibcMspaceFree(heap, pointer). Served
@@ -223,25 +183,24 @@ bool Holds(u64 addr, std::span<const u8> bytes) {
 }
 
 // Replaces the bytes of a site that holds what is expected there, reads them back and logs
-// what became of it.
+// what became of it. The site's page is sealed execute-read, so it is opened read-write for
+// the write and sealed again; nothing is written when the host refuses that.
 void Write(std::string_view what, u64 addr, std::span<const u8> expect, std::span<const u8> bytes) {
     if (!Holds(addr, expect)) {
         LOG_ERROR(Lib_Http, "Gravity Rush 2: {} at {:#x}: MISMATCH, left alone", what, addr);
         return;
     }
-    // The emulator maps the pages of a module writable, so a refusal here decides nothing: the
-    // bytes are written in any case and the read-back tells.
-    const bool allowed = HostProtect(addr, bytes.size(), true);
+    if (!Core::Wx::OpenForPatch(reinterpret_cast<void*>(addr), bytes.size())) {
+        LOG_ERROR(Lib_Http, "Gravity Rush 2: {} at {:#x}: FAILED, the host refused the code page",
+                  what, addr);
+        return;
+    }
     auto* site = reinterpret_cast<volatile u8*>(addr);
     for (u64 i = 0; i < bytes.size(); ++i) {
         site[i] = bytes[i];
     }
-#if defined(GR2_XBOX_UWP)
-    if (allowed) {
-        Core::Wx::CloseAfterPatch(reinterpret_cast<void*>(addr), bytes.size());
-    }
-#endif
-    const char* note = allowed ? "" : " (the host refused the protection change)";
+    const bool sealed = Core::Wx::CloseAfterPatch(reinterpret_cast<void*>(addr), bytes.size());
+    const char* note = sealed ? "" : " (the page stayed writable)";
     if (Holds(addr, bytes)) {
         LOG_INFO(Lib_Http, "Gravity Rush 2: {} at {:#x}: PATCHED{}", what, addr, note);
     } else {
@@ -265,31 +224,18 @@ u8* Jmp(u8* out, u8 reg) {
     return out;
 }
 
-void Reroute(const NameSite& site, u64 base, u8* stub_mem = nullptr) {
-    u8* const stub_ptr = stub_mem != nullptr ? stub_mem : site.stub;
+// Writes the stub of a rerouted site into the 32 bytes at stub_ptr, which must be writable
+// host memory. The caller seals the page before it writes the jumps to the stubs.
+void Reroute(const NameSite& site, u64 base, u8* stub_ptr) {
     const u64 addr = base + (site.va - ListingBase);
-    if (Holds(addr, site.expect)) {
-        u8* out = std::copy(site.replay.begin(), site.replay.end(), stub_ptr);
-        out = MovAbs(out, site.name_reg, reinterpret_cast<u64>(site.name));
-        out = MovAbs(out, Rax, base + (site.target - ListingBase));
-        out = Jmp(out, Rax);
-#if !defined(GR2_XBOX_UWP)
-        // The stub is emulator data. A jump into a page that must not be executed faults, so
-        // without the permission the site stays as it is.
-        if (!HostProtect(reinterpret_cast<u64>(stub_ptr), static_cast<u64>(out - stub_ptr),
-                         true)) {
-            LOG_ERROR(Lib_Http, "Gravity Rush 2: {} at {:#x}: FAILED, its stub may not be executed",
-                      site.what, addr);
-            return;
-        }
-#endif
+    if (!Holds(addr, site.expect)) {
+        LOG_ERROR(Lib_Http, "Gravity Rush 2: {} at {:#x}: MISMATCH, left alone", site.what, addr);
+        return;
     }
-#if !defined(GR2_XBOX_UWP)
-    std::array<u8, 13> jump;
-    jump.fill(Nop);
-    Jmp(MovAbs(jump.data(), site.via, reinterpret_cast<u64>(stub_ptr)), site.via);
-    Write(site.what, addr, site.expect, std::span<const u8>{jump.data(), site.size});
-#endif
+    u8* out = std::copy(site.replay.begin(), site.replay.end(), stub_ptr);
+    out = MovAbs(out, site.name_reg, reinterpret_cast<u64>(site.name));
+    out = MovAbs(out, Rax, base + (site.target - ListingBase));
+    out = Jmp(out, Rax);
 }
 
 // True when there is nothing left to do. The slot is read once. The linker does not write a
@@ -307,7 +253,7 @@ bool InstallFreeGuard(u64 base) {
         return false;
     }
     // The slot is data of the game that may be mapped read-only.
-    if (!HostProtect(slot, sizeof(u64), false)) {
+    if (!Core::Wx::OpenWritable(reinterpret_cast<void*>(slot), sizeof(u64))) {
         LOG_ERROR(Lib_Http, "Gravity Rush 2: free guard at {:#x}: FAILED, the slot is read-only",
                   slot);
         return true;
@@ -361,11 +307,15 @@ void Apply() {
         for (const Site& site : Sites) {
             Write(site.what, base + (site.va - ListingBase), site.expect, site.bytes);
         }
-#if defined(GR2_XBOX_UWP)
+        // The stubs the rerouted sites jump to live in one page of host memory that is
+        // writable while it is filled and sealed to execute-read before anything jumps into
+        // it. A jump into a page that must not be executed faults, so the sites stay as they
+        // are when the page cannot be sealed.
         constexpr u64 kStubPageBytes = 64 * 1024;
-        static u8* stub_page = static_cast<u8*>(VirtualAllocFromApp(
-            nullptr, kStubPageBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (stub_page != nullptr) {
+        static u8* stub_page = static_cast<u8*>(Core::Wx::AllocateWritableCode(kStubPageBytes));
+        if (stub_page == nullptr) {
+            LOG_ERROR(Lib_Http, "Gravity Rush 2: failed to allocate the stub page for name sites");
+        } else {
             for (size_t i = 0; i < std::size(NameSites); ++i) {
                 Reroute(NameSites[i], base, stub_page + i * 32);
             }
@@ -375,25 +325,15 @@ void Apply() {
                     const u64 addr = base + (site.va - ListingBase);
                     std::array<u8, 13> jump;
                     jump.fill(Nop);
-                    Jmp(MovAbs(jump.data(), site.via,
-                               reinterpret_cast<u64>(stub_page + i * 32)),
+                    Jmp(MovAbs(jump.data(), site.via, reinterpret_cast<u64>(stub_page + i * 32)),
                         site.via);
                     Write(site.what, addr, site.expect,
                           std::span<const u8>{jump.data(), site.size});
                 }
             } else {
-                LOG_ERROR(Lib_Http,
-                          "Gravity Rush 2: failed to seal Xbox W^X stub page for name sites");
+                LOG_ERROR(Lib_Http, "Gravity Rush 2: failed to seal the stub page for name sites");
             }
-        } else {
-            LOG_ERROR(Lib_Http,
-                      "Gravity Rush 2: failed to allocate Xbox W^X stub page for name sites");
         }
-#else
-        for (const NameSite& site : NameSites) {
-            Reroute(site, base);
-        }
-#endif
         sites_done = true;
     }
     if (!guard_done) {

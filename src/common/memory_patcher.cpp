@@ -16,6 +16,7 @@
 #include "core/file_format/psf.h"
 #include "core/game_check/game_check.h"
 #include "core/game_check/game_patches.h"
+#include "core/uwp_wx.h"
 #include "memory_patcher.h"
 
 namespace MemoryPatcher {
@@ -305,9 +306,9 @@ void PatchMemory(const patchInfo& patch) {
         }
         uintptr_t patchAddress = baseAddress + patch.maskOffset;
 
-        // Fills the original region (jumpSize bytes) with NOPs
-        std::vector<u8> nopBytes(jumpSize, 0x90);
-        std::memcpy(reinterpret_cast<void*>(patchAddress), nopBytes.data(), nopBytes.size());
+        // The original region (jumpSize bytes) becomes the jump to the code cave, filled up
+        // with NOPs.
+        std::vector<u8> siteBytes(jumpSize, 0x90);
 
         // Use "Target" to locate the start of the code cave
         uintptr_t jump_target = PatternScan(patch.targetStr);
@@ -334,16 +335,27 @@ void PatchMemory(const patchInfo& patch) {
         // Calculates the end of the code cave (where the return jump will be inserted)
         uintptr_t code_cave_end = jump_target + payload.size();
 
-        // Write the payload to the code cave, from jump_target
-        std::memcpy(reinterpret_cast<void*>(jump_target), payload.data(), payload.size());
+        // The executable is sealed execute-read once it has loaded, so both the code cave
+        // and the site are written through the W^X transition.
+        if (!Core::Wx::WriteGuest(reinterpret_cast<void*>(jump_target), payload.data(),
+                                  payload.size())) {
+            LOG_ERROR(Loader, "Failed to write the code cave of patch {} at {:#x}",
+                      patch.modNameStr, jump_target);
+            return;
+        }
 
         // Inserts the initial jump in the original region to divert to the code cave
         u8 jumpInstruction[5];
         jumpInstruction[0] = 0xE9;
         s32 relJump = static_cast<s32>(jump_target - patchAddress - 5);
         std::memcpy(&jumpInstruction[1], &relJump, sizeof(relJump));
-        std::memcpy(reinterpret_cast<void*>(patchAddress), jumpInstruction,
-                    sizeof(jumpInstruction));
+        std::memcpy(siteBytes.data(), jumpInstruction, sizeof(jumpInstruction));
+        if (!Core::Wx::WriteGuest(reinterpret_cast<void*>(patchAddress), siteBytes.data(),
+                                  siteBytes.size())) {
+            LOG_ERROR(Loader, "Failed to write patch {} at {:#x}", patch.modNameStr,
+                      patchAddress);
+            return;
+        }
 
         // Inserts jump back at the end of the code cave to resume execution after patching
         u8 jumpBack[5];
@@ -352,7 +364,12 @@ void PatchMemory(const patchInfo& patch) {
         // overwritten region
         s32 target_return = static_cast<s32>((patchAddress + jumpSize) - (code_cave_end + 5));
         std::memcpy(&jumpBack[1], &target_return, sizeof(target_return));
-        std::memcpy(reinterpret_cast<void*>(code_cave_end), jumpBack, sizeof(jumpBack));
+        if (!Core::Wx::WriteGuest(reinterpret_cast<void*>(code_cave_end), jumpBack,
+                                  sizeof(jumpBack))) {
+            LOG_ERROR(Loader, "Failed to write the return jump of patch {} at {:#x}",
+                      patch.modNameStr, code_cave_end);
+            return;
+        }
 
         LOG_INFO(Loader,
                  "Applied Patch mask_jump32: {}, PatchAddress: {:#x}, JumpTarget: {:#x}, "
@@ -379,7 +396,11 @@ void PatchMemory(const patchInfo& patch) {
         std::reverse(bytePatch.begin(), bytePatch.end());
     }
 
-    std::memcpy(cheatAddress, bytePatch.data(), bytePatch.size());
+    if (!Core::Wx::WriteGuest(cheatAddress, bytePatch.data(), bytePatch.size())) {
+        LOG_ERROR(Loader, "Failed to write patch: {}, Offset: {:#x}", patch.modNameStr,
+                  (uintptr_t)cheatAddress);
+        return;
+    }
 
     LOG_INFO(Loader, "Applied patch: {}, Offset: {:#x}, Value: {}", patch.modNameStr,
              (uintptr_t)cheatAddress, patch.valueStr);

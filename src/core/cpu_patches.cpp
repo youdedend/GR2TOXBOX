@@ -1321,13 +1321,18 @@ struct PatchModule {
     /// Code generator for writing trampoline patches.
     Xbyak::CodeGenerator trampoline_gen;
 
+    /// Start and size of the trampoline arena the generator writes into.
+    u8* trampoline_start;
+    u64 trampoline_capacity;
+
     /// Prevents repeated generation attempts after the fixed trampoline area is exhausted.
     bool trampoline_exhausted{};
 
     PatchModule(u8* module_ptr, const u64 module_size, u8* trampoline_ptr,
                 const u64 trampoline_size)
         : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
-          trampoline_gen(trampoline_size, trampoline_ptr) {}
+          trampoline_gen(trampoline_size, trampoline_ptr), trampoline_start(trampoline_ptr),
+          trampoline_capacity(trampoline_size) {}
 };
 static std::map<u64, PatchModule> modules;
 
@@ -1650,19 +1655,35 @@ static bool TryPatchJit(void* code_address) {
         return true;
     }
 
-    // Strict W^X: the module's executable segments are sealed PAGE_EXECUTE_READ
-    // once Module::LoadModuleToMemory() returns, so an in-place rewrite of a
-    // lazily patched instruction must reopen the page first. The range is acked
-    // before the write and sealed again before the guest can fetch the rewritten
-    // bytes; the module lock keeps two threads from racing on the same page.
-    const bool opened = Core::Wx::OpenForPatch(code, MaxPatchedInstructionBytes);
-    if (!opened) {
+    // Strict W^X: the module's executable segments, and the trampoline arena
+    // beside them, are sealed PAGE_EXECUTE_READ once Module::LoadModuleToMemory()
+    // returns. An in-place rewrite of a lazily patched instruction reopens the
+    // instruction's page, and a patch that needs a trampoline writes into the
+    // arena. The new trampoline starts on a fresh page of the arena, so opening
+    // the rest of the arena takes execute away from no trampoline that another
+    // thread is running. Every range is sealed again, trampoline first, before
+    // the guest can fetch the rewritten bytes; the module lock keeps two threads
+    // from racing on the same page.
+    Core::Wx::PatchScope scope;
+    if (!scope.Open(code, MaxPatchedInstructionBytes)) {
         // The page could not be reopened. Do not leave the guest on a
         // half-written instruction.
         return false;
     }
+    const u64 page = Core::Wx::HostPageSize();
+    const size_t cursor = module->trampoline_gen.getSize();
+    const u64 fresh = Common::AlignUp(cursor, page);
+    if (fresh < module->trampoline_capacity) {
+        if (!scope.Open(module->trampoline_start + fresh, module->trampoline_capacity - fresh)) {
+            return false;
+        }
+        module->trampoline_gen.setSize(fresh);
+    }
     const bool patched = TryPatch(code, module).first;
-    Core::Wx::CloseAfterPatch(code, MaxPatchedInstructionBytes);
+    if (module->trampoline_gen.getSize() == fresh) {
+        // No trampoline was written: give the fresh page back.
+        module->trampoline_gen.setSize(cursor);
+    }
     return patched;
 }
 

@@ -38,6 +38,7 @@
 #include "core/prompt_packs/keyboard_prompts.h"
 #include "core/prompt_packs/pad_prompts.h"
 #include "core/prompt_packs/prompt_packs.h"
+#include "core/uwp_wx.h"
 #include "input/input_handler.h"
 #include "input/selected_pad.h"
 
@@ -680,7 +681,8 @@ void RevertCodePatches(const Pack& pack) {
     for (const CodePatch& patch : pack.code) {
         u8* code = CodeAddress(patch);
         if (code != nullptr && std::memcmp(code, patch.patched.data(), patch.patched.size()) == 0) {
-            std::memcpy(code, patch.orig.data(), patch.orig.size());
+            // The executable is sealed execute-read by the time a pack can fail to apply.
+            Core::Wx::WriteGuest(code, patch.orig.data(), patch.orig.size());
         } else {
             LOG_ERROR(Loader, "Prompt packs: the code at {:#x} changed, the {} pack leaves it",
                       patch.address, pack.name);
@@ -1315,8 +1317,19 @@ void ApplyCodePatches() {
             pack.code_state = CodeState::Failed;
             continue;
         }
+        bool written = true;
         for (const CodePatch& patch : pack.code) {
-            std::memcpy(CodeAddress(patch), patch.patched.data(), patch.patched.size());
+            if (!Core::Wx::WriteGuest(CodeAddress(patch), patch.patched.data(),
+                                      patch.patched.size())) {
+                LOG_ERROR(Loader, "Prompt packs: the code at {:#x} could not be written",
+                          patch.address);
+                written = false;
+                break;
+            }
+        }
+        if (!written) {
+            pack.code_state = CodeState::Failed;
+            continue;
         }
         pack.code_state = CodeState::Applied;
         LOG_INFO(Loader, "Prompt packs: applied {} code patches of the {} pack", pack.code.size(),

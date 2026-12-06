@@ -11,6 +11,7 @@
 #include "common/memory_patcher.h"
 #include "core/libraries/error_codes.h"
 #include "core/memory.h"
+#include "core/uwp_wx.h"
 #include "graphics/gr2port/camera_reach.h"
 #include "graphics/gr2port/capture.h"
 #include "graphics/gr2port/exit_rows.h"
@@ -99,6 +100,8 @@ void Install(VAddr module_base) {
     }
     void* area =
         reinterpret_cast<void*>(module_base + MemoryPatcher::g_eboot_image_size + StubAreaOffset);
+    // Requested executable, which the memory manager commits as writable, non-executable
+    // memory: the stubs are written below and the area is sealed once they all exist.
     if (Core::Memory::Instance()->MapMemory(
             &area, reinterpret_cast<VAddr>(area), StubAreaSize,
             Core::MemoryProt::CpuReadWrite | Core::MemoryProt::CpuExec,
@@ -111,6 +114,11 @@ void Install(VAddr module_base) {
     Xbyak::CodeGenerator c(StubAreaSize, area);
     const Hooks::Result frame =
         Hooks::ObserveEntry(module_base, FrameGraph, c, StubAreaSize, &OnFrameGraph, 0);
+    if (frame == Hooks::Result::Refused) {
+        LOG_ERROR(Render_Vulkan,
+                  "GR2port: the host refused to open the frame graph's entry for the hook");
+        return;
+    }
     if (frame != Hooks::Result::Hooked && frame != Hooks::Result::Chained) {
         LOG_ERROR(Render_Vulkan, "GR2port: the frame graph's entry is not the expected code");
         return;
@@ -155,8 +163,16 @@ void Install(VAddr module_base) {
         LOG_ERROR(Render_Vulkan, "GR2port: the movie update is not the expected code");
     }
     FrameGraphDraws::Install(module_base, c, StubAreaSize);
+    // The stubs the hooks jump to are written above while the area is writable. The game
+    // fetches from them as soon as it runs, so the area is sealed to execute-read now: from
+    // here on it is never writable and executable at once, like the game's own code.
+    if (!Core::Wx::SealExecutable(area, StubAreaSize)) {
+        LOG_ERROR(Render_Vulkan, "GR2port: the hook stubs could not be made executable");
+        return;
+    }
     Renderer::Start();
-    LOG_INFO(Render_Vulkan, "GR2port: renderer started");
+    LOG_INFO(Render_Vulkan, "GR2port: renderer started, {} bytes of hook stubs sealed",
+             c.getSize());
 }
 
 void WaitForPipelines() {

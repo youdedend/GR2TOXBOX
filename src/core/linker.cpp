@@ -29,6 +29,7 @@
 #include "core/linker.h"
 #include "core/memory.h"
 #include "core/tls.h"
+#include "core/uwp_wx.h"
 #include "graphics/gr2port/gr2port.h"
 #include "ipc/ipc.h"
 
@@ -327,7 +328,15 @@ void Linker::Relocate(Module* module) {
         }
 
         if (rel_is_resolved) {
-            std::memcpy(reinterpret_cast<void*>(rel_virtual_addr), &rel_value, sizeof(rel_value));
+            // Relocations run after every module has loaded, and a module's executable
+            // segments are sealed execute-read by then. A relocation that lands in one
+            // (a text relocation, a PLT entry inside the text segment) is written through
+            // the W^X transition; anything else is written in place.
+            if (!Core::Wx::WriteGuest(reinterpret_cast<void*>(rel_virtual_addr), &rel_value,
+                                      sizeof(rel_value))) {
+                LOG_ERROR(Core_Linker, "Failed to write the relocation of {} at {:#x}", rel_name,
+                          rel_virtual_addr);
+            }
         } else if (rel_sym_type == Loader::SymbolType::Function) {
             LOG_INFO(Core_Linker, "Function not patched! {}", rel_name);
         }

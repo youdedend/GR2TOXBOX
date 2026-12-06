@@ -104,15 +104,14 @@ static u64 BackingSize = [] {
     // All cases involving execute permissions have separate permissions.
     if (execute) {
         if (write) {
-            // Strict W^X (Xbox AppContainer) forbids PAGE_EXECUTE_READWRITE
-            // outright: the request would fail with ERROR_INVALID_PARAMETER and
-            // take the mapping down with it. Hand back a writable, non-executable
-            // mapping instead; AddressSpace::Protect() seals it to
-            // PAGE_EXECUTE_READ once the guest has finished writing code into it.
-            if (Core::Wx::IsStrictWxRequired()) {
-                return PAGE_READWRITE;
-            }
-            return PAGE_EXECUTE_READWRITE;
+            // Strict W^X: a page is never writable and executable at once. The
+            // Xbox AppContainer forbids PAGE_EXECUTE_READWRITE outright -- the
+            // request would fail with ERROR_INVALID_PARAMETER and take the
+            // mapping down with it -- and the desktop build follows the same
+            // lifecycle so that its CI exercises it. Hand back a writable,
+            // non-executable mapping instead; the caller seals it to
+            // PAGE_EXECUTE_READ once it has finished writing code into it.
+            return PAGE_READWRITE;
         } else if (read && !write) {
             return PAGE_EXECUTE_READ;
         } else {
@@ -957,11 +956,10 @@ struct AddressSpace::Impl {
         if (execute) {
             // If there's some form of write protection requested, provide read-write permissions.
             if (write) {
-                // Under strict W^X the range is made writable and non-executable only
+                // Strict W^X: the range is made writable and non-executable only
                 // for the duration of the write, then sealed back to execute-read by the
                 // caller through Core::Wx::SealExecutable().
-                new_flags = Core::Wx::IsStrictWxRequired() ? PAGE_READWRITE
-                                                           : PAGE_EXECUTE_READWRITE;
+                new_flags = PAGE_READWRITE;
             } else if (read && !write) {
                 new_flags = PAGE_EXECUTE_READ;
             } else {
@@ -1047,10 +1045,10 @@ struct AddressSpace::Impl {
                                                sizeof(mbi))) {
                 return false;
             }
-            const bool writable = mbi.Protect == PAGE_READWRITE ||
-                                  mbi.Protect == PAGE_WRITECOPY ||
-                                  mbi.Protect == PAGE_EXECUTE_READWRITE ||
-                                  mbi.Protect == PAGE_EXECUTE_WRITECOPY;
+            // No mapping of this process is writable and executable at once, so the
+            // writable protections are the two plain ones.
+            const bool writable =
+                mbi.Protect == PAGE_READWRITE || mbi.Protect == PAGE_WRITECOPY;
             if (writable) {
                 std::memcpy(reinterpret_cast<void*>(cur), src, chunk_len);
             } else {
@@ -1117,8 +1115,7 @@ enum PosixPageProtection {
     PAGE_READONLY = PROT_READ,
     PAGE_READWRITE = PROT_READ | PROT_WRITE,
     PAGE_EXECUTE = PROT_EXEC,
-    PAGE_EXECUTE_READ = PROT_EXEC | PROT_READ,
-    PAGE_EXECUTE_READWRITE = PROT_EXEC | PROT_READ | PROT_WRITE
+    PAGE_EXECUTE_READ = PROT_EXEC | PROT_READ
 };
 
 [[nodiscard]] constexpr PosixPageProtection ToPosixProt(Core::MemoryProt prot) {
@@ -1133,13 +1130,12 @@ enum PosixPageProtection {
         LOG_WARNING(Core, "Converting write-only mapping to read-write");
     }
 
-    // All cases involving execute permissions have separate permissions. The
-    // strict-W^X split (writable, non-executable while patching) is applied in
-    // AddressSpace::Protect(), which every guest protection change goes
-    // through, so this converter keeps its plain mapping.
+    // All cases involving execute permissions have separate permissions. An
+    // execute+writable request is split into its writable phase here: strict W^X holds on
+    // every host, and the caller seals the range to execute-read once it is populated.
     if (execute) {
         if (write) {
-            return PAGE_EXECUTE_READWRITE;
+            return PAGE_READWRITE;
         } else if (read && !write) {
             return PAGE_EXECUTE_READ;
         } else {
@@ -1298,7 +1294,9 @@ struct AddressSpace::Impl {
             flags |= PROT_WRITE;
         }
 #ifdef ARCH_X86_64
-        if (execute) {
+        // Strict W^X: a writable range is not executable. The caller seals it to
+        // execute-read once it has finished writing code into it.
+        if (execute && !write) {
             flags |= PROT_EXEC;
         }
 #endif
@@ -1344,19 +1342,11 @@ void* AddressSpace::Map(VAddr virtual_addr, u64 size, PAddr phys_addr, bool is_e
                                         : reinterpret_cast<u8*>(virtual_addr + offset);
         }
     }
-#if ARCH_X86_64
-#if defined(GR2_XBOX_UWP)
-    // The loader populates executable pages through the non-executable alias;
-    // AddressSpace::Protect switches aliases only after relocation completes.
-    const auto prot = PAGE_READWRITE;
-#else
-    const auto prot = is_exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
-#endif
-#else
-    // On non-native architectures, we can simplify things by ignoring the execute flag for the
-    // canonical copy of the memory and rely on the JIT to map translated code as executable.
+    // Every mapping is committed writable and non-executable, executable ones included: the
+    // loader populates them, and Core::Wx::SealExecutable() makes them execute-read
+    // afterwards. No host is asked for a writable and executable page.
+    (void)is_exec;
     constexpr auto prot = PAGE_READWRITE;
-#endif
 #ifdef _WIN32
     return impl->Map(virtual_addr, phys_addr, size, prot, -1, is_exec);
 #else
@@ -1431,11 +1421,11 @@ void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms)
     const bool execute = True(perms & MemoryPermission::Execute);
     NotifyProtectObserver(virtual_addr, size, write);
 
-    if (Core::Wx::IsStrictWxRequired() && execute && write) {
+    if (execute && write) {
         // Strict W^X: the guest asked for a writable code page. Grant the write
         // without execute while it patches, and hand back execute-read when it
-        // drops the write. PAGE_EXECUTE_READWRITE is never requested, so the
-        // AppContainer policy never has a reason to refuse the call.
+        // drops the write. A writable and executable page is never requested, so
+        // the AppContainer policy never has a reason to refuse the call.
         impl->Protect(virtual_addr, size, read, true, false);
         Core::Wx::FlushInstructionCacheRange(reinterpret_cast<void*>(virtual_addr), size);
         return;
@@ -1443,7 +1433,7 @@ void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms)
 
     impl->Protect(virtual_addr, size, read, write, execute);
 
-    if (Core::Wx::IsStrictWxRequired() && execute) {
+    if (execute) {
         // A code range just became executable: make sure the host instruction
         // cache sees the bytes the loader or the patcher wrote.
         Core::Wx::FlushInstructionCacheRange(reinterpret_cast<void*>(virtual_addr), size);

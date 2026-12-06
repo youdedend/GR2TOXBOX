@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 GR2port
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <cstring>
 
 #include <xbyak/xbyak.h>
 
 #include "common/memory_patcher.h"
+#include "core/uwp_wx.h"
 #include "graphics/gr2port/hooks.h"
 
 namespace Gr2Port::Hooks {
@@ -65,13 +67,20 @@ u8* Expected(VAddr module_base, const Entry& entry) {
     return std::memcmp(site, entry.bytes.data(), entry.size) == 0 ? site : nullptr;
 }
 
-void Patch(const Site& site, const Entry& entry, const u8* stub) {
+// Writes the jump to the stub over the entry's first bytes. The module's code is sealed
+// execute-read by the time a hook is installed, so the write goes through the W^X transition:
+// the page is opened read-write, written, flushed and sealed again. False when the host
+// refused, in which case nothing was written.
+bool Patch(const Site& site, const Entry& entry, const u8* stub) {
+    static_assert(sizeof(Entry::bytes) + JmpSize <= 16, "the jump does not fit the buffer");
     const auto displacement = static_cast<s32>(stub - (site.entry + JmpSize));
-    site.entry[0] = 0xe9;
-    std::memcpy(site.entry + 1, &displacement, sizeof(displacement));
+    std::array<u8, 16> jump{};
+    jump[0] = 0xe9;
+    std::memcpy(jump.data() + 1, &displacement, sizeof(displacement));
     if (!site.chained) {
-        std::memset(site.entry + JmpSize, 0xcc, entry.size - JmpSize);
+        std::memset(jump.data() + JmpSize, 0xcc, entry.size - JmpSize);
     }
+    return Core::Wx::WriteCode(site.entry, jump.data(), site.chained ? JmpSize : entry.size);
 }
 
 } // namespace
@@ -110,7 +119,9 @@ Result ObserveEntry(VAddr module_base, const Entry& entry, Xbyak::CodeGenerator&
         c.pop(*reg);
     }
     c.jmp(site.next);
-    Patch(site, entry, stub);
+    if (!Patch(site, entry, stub)) {
+        return Result::Refused;
+    }
     return result;
 }
 
@@ -158,7 +169,9 @@ Result ObserveReturn(VAddr module_base, const Entry& entry, Xbyak::CodeGenerator
     c.mov(rsp, rbp);
     c.pop(rbp);
     c.ret();
-    Patch(site, entry, stub);
+    if (!Patch(site, entry, stub)) {
+        return Result::Refused;
+    }
     return result;
 }
 
@@ -184,7 +197,9 @@ Result Replace(VAddr module_base, const Entry& entry, Xbyak::CodeGenerator& c, s
     c.db(0x25);
     c.dd(0);
     c.dq(reinterpret_cast<u64>(target));
-    Patch({site, nullptr, false}, entry, stub);
+    if (!Patch({site, nullptr, false}, entry, stub)) {
+        return Result::Refused;
+    }
     return Result::Hooked;
 }
 
@@ -193,8 +208,8 @@ Result Return(VAddr module_base, const Entry& entry) {
     if (site == nullptr || entry.size == 0) {
         return Result::Mismatch;
     }
-    site[0] = ReturnOpcode;
-    return Result::Hooked;
+    const u8 opcode = ReturnOpcode;
+    return Core::Wx::WriteCode(site, &opcode, 1) ? Result::Hooked : Result::Refused;
 }
 
 Result SetReturning(VAddr module_base, const Entry& entry, bool returning) {
@@ -207,8 +222,8 @@ Result SetReturning(VAddr module_base, const Entry& entry, bool returning) {
         std::memcmp(site + 1, entry.bytes.data() + 1, entry.size - 1) != 0) {
         return Result::Mismatch;
     }
-    site[0] = returning ? ReturnOpcode : entry.bytes[0];
-    return Result::Hooked;
+    const u8 opcode = returning ? ReturnOpcode : entry.bytes[0];
+    return Core::Wx::WriteCode(site, &opcode, 1) ? Result::Hooked : Result::Refused;
 }
 
 } // namespace Gr2Port::Hooks

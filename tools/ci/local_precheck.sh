@@ -72,6 +72,7 @@ annotate_log() {
 # Nothing here includes a Windows or winrt header.
 UNITS=(
     "src/core/uwp_memory.cpp|"
+    "src/core/uwp_wx.cpp|"
     "src/graphics/gr2port_d3d12/detile_layout.cpp|"
     "src/uwp/chords.cpp|"
     "src/tests/selftest_log.cpp|"
@@ -132,6 +133,44 @@ if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/stubs -DGR2_XBOX_UWP=1 -DGR2_HOST_CHECK_
 else
     echo "  ok   src/core/uwp_memory.cpp (GR2_XBOX_UWP)"
 fi
+
+# The W^X guard's Windows halves: the desktop one (VirtualProtect) and the console one
+# (VirtualProtectFromApp plus the address space's own region bookkeeping, which is the
+# branch that runs on the console). Both are compiled against the stub <windows.h>, so
+# a wrong argument count or a FromApp call with the wrong signature fails here.
+for wx_uwp in 1 0; do
+    wx_defs="-D_WIN32=1 -DGR2_HOST_CHECK_WIN32=1"
+    wx_label="desktop"
+    if [ "$wx_uwp" -eq 1 ]; then
+        wx_defs="$wx_defs -DGR2_XBOX_UWP=1 -DARCH_X86_64=1"
+        wx_label="GR2_XBOX_UWP"
+    fi
+    # shellcheck disable=SC2086
+    if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/stubs -I"$DEPS_ROOT/ext-boost" \
+            -I"$DEPS_ROOT/json/include" $wx_defs \
+            -fsyntax-only src/core/uwp_wx.cpp 2>"$OUT/err"; then
+        echo "  FAIL src/core/uwp_wx.cpp ($wx_label)"
+        sed 's/^/    /' "$OUT/err" | head -30
+        annotate_log "src/core/uwp_wx.cpp" "$OUT/err"
+        failures=$((failures + 1))
+    else
+        echo "  ok   src/core/uwp_wx.cpp ($wx_label)"
+    fi
+done
+
+# The two writers that generate host code with Xbyak. Both allocate their code through
+# Core::Wx -- never through an allocator that asks for executable memory -- and both
+# are compiled here so that a change to the guard's API fails on this host.
+for wx_file in src/core/aerolib/stubs.cpp src/graphics/gr2port/hooks.cpp; do
+    if ! "$CXX" "${CXXFLAGS[@]}" -I"$DEPS_ROOT/xbyak" -fsyntax-only "$wx_file" 2>"$OUT/err"; then
+        echo "  FAIL $wx_file"
+        sed 's/^/    /' "$OUT/err" | head -30
+        annotate_log "$wx_file" "$OUT/err"
+        failures=$((failures + 1))
+    else
+        echo "  ok   $wx_file"
+    fi
+done
 
 for uwp_vm_file in src/core/address_space.cpp src/core/guest_page_pager.cpp; do
     if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/stubs -I"$DEPS_ROOT/ext-boost" \
@@ -928,6 +967,32 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  ok   core 3D $mode clip/root/arena/bounds tests"
         else
             echo "  FAIL core 3D $mode tests";cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
+    done
+fi
+
+# Post-seal code patching. The crash this pins down was the first hook storing a jump
+# straight into the executable's sealed .text; the test drives the real Core::Wx and the
+# real Gr2Port::Hooks against a sealed page, reads the page's protection back from
+# /proc/self/maps at every step, and checks that a fault outside a patch window is not
+# retried. The ASan/UBSan build runs the same binary under the sanitizers.
+if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
+    for mode in host asan-ubsan; do
+        sanitize=()
+        if [ "$mode" = asan-ubsan ]; then
+            sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
+        fi
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g -pthread "${sanitize[@]}" \
+                -DFMT_HEADER_ONLY -DGR2_CHORDS_SELFTEST -I"$DEPS_ROOT/xbyak" \
+                src/tests/wx_patch_test.cpp src/core/uwp_wx.cpp \
+                src/graphics/gr2port/hooks.cpp src/tests/selftest_log.cpp \
+                -o "$OUT/wx-patch-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/wx-patch-$mode"; then
+            echo "  ok   W^X $mode sealed-page patch/hook/window tests"
+        else
+            echo "  FAIL W^X $mode tests"; cat "$OUT/err"
+            annotate_log "src/core/uwp_wx.cpp" "$OUT/err"
             failures=$((failures + 1))
         fi
     done

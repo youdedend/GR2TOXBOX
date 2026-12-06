@@ -13,6 +13,7 @@
 #endif
 
 #include "common/logging/log.h"
+#include "core/uwp_wx.h"
 #include "graphics/gr2port/overlays.h"
 
 namespace Gr2Port {
@@ -138,23 +139,31 @@ void KeepOverlayOffOtherAdapters(u32 vendor, u32 device) {
                     "other display adapters reach Windows");
         return;
     }
-    u8* const copy = static_cast<u8*>(
-        VirtualAlloc(nullptr, CallBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    DWORD old_protection = 0;
-    if (copy == nullptr ||
-        VirtualProtect(call, JumpBytes, PAGE_EXECUTE_READWRITE, &old_protection) == 0) {
+    // Neither the copy of the call nor the patched call is ever writable and executable at
+    // once: the copy is committed read-write and sealed once it is written, and the call
+    // goes through the same transition every hook uses. Nothing is installed until both are
+    // sealed, so no thread runs a half-written call.
+    u8* const copy = static_cast<u8*>(Core::Wx::AllocateWritableCode(CallBytes));
+    if (copy == nullptr || !Core::Wx::OpenForPatch(call, JumpBytes)) {
+        LOG_WARNING(Render_Vulkan,
+                    "GR2port: the adapter open call could not be opened for the hook");
         return;
     }
     std::memcpy(copy, call, CallBytes);
-    g_vendor = vendor;
-    g_device = device;
-    g_open = reinterpret_cast<OpenCall>(copy);
     std::array<u8, JumpBytes> jump{0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
     const u64 target = reinterpret_cast<u64>(&OpenAdapter);
     std::memcpy(jump.data() + 2, &target, sizeof(target));
     std::memcpy(call, jump.data(), JumpBytes);
-    VirtualProtect(call, JumpBytes, old_protection, &old_protection);
-    FlushInstructionCache(GetCurrentProcess(), call, JumpBytes);
+    const bool call_sealed = Core::Wx::CloseAfterPatch(call, JumpBytes);
+    const bool copy_sealed = Core::Wx::SealExecutable(copy, CallBytes);
+    if (!call_sealed || !copy_sealed) {
+        LOG_WARNING(Render_Vulkan,
+                    "GR2port: the adapter open call could not be sealed back to execute-read");
+        return;
+    }
+    g_vendor = vendor;
+    g_device = device;
+    g_open = reinterpret_cast<OpenCall>(copy);
 }
 #else
 void KeepOverlayOffOtherAdapters(u32, u32) {}
