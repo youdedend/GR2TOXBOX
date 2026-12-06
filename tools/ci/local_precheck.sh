@@ -88,6 +88,18 @@ fi
 if ! python3 tools/shaders/check_hlsl_local.py; then
     failures=$((failures + 1))
 fi
+# The committed Dev Mode signing certificate. A .pfx Windows cannot import, or
+# one whose subject is not the manifest's Publisher, costs a full Windows run
+# and produces a package the console refuses. Needs openssl, so it is skipped
+# where there is none rather than failing a developer machine for a missing
+# tool; CI runs the same script as its own step, where openssl is present.
+if command -v openssl >/dev/null 2>&1; then
+    if ! python3 tools/ci/check_dev_signing_cert.py; then
+        failures=$((failures + 1))
+    fi
+else
+    echo "  skip Dev Mode certificate check (openssl is not installed)"
+fi
 # New Windows-only logger: check both platform branches against strict SDK API
 # declarations and real spdlog, without initializing any submodules locally.
 for blackbox_uwp in 0 1; do

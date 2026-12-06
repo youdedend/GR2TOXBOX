@@ -27,6 +27,7 @@
 //       src/tests/selftest_log.cpp -o budget
 //   ./budget
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>

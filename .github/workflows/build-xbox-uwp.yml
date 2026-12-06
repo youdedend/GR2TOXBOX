@@ -129,26 +129,10 @@ jobs:
       # by Windows at all: the runner fails with "The specified network password
       # is not correct", which looks like a wrong password and is not one. Verify
       # the file here, where it costs seconds, instead of at the end of a
-      # 25-minute Windows job.
+      # 25-minute Windows job. The script reports through an annotation, so the
+      # reason survives even when the job's log cannot be downloaded.
       - name: Verify the committed Dev Mode signing certificate
-        run: |
-          set -euo pipefail
-          pfx=xbox/dev-signing.pfx
-          test -s "$pfx"
-          info=$(openssl pkcs12 -in "$pfx" -passin pass:devmode -info -nokeys -clcerts -noout 2>&1)
-          grep -q 'MAC: sha1' <<<"$info"
-          grep -q 'pbeWithSHA1And3-KeyTripleDES-CBC' <<<"$info"
-          keyinfo=$(openssl pkcs12 -in "$pfx" -passin pass:devmode -info -nocerts -noout 2>&1)
-          grep -q 'pbeWithSHA1And3-KeyTripleDES-CBC' <<<"$keyinfo"
-          # No `grep -q` at the end of a pipeline: it exits on the first match and
-          # the writer behind it can then die of SIGPIPE, which `pipefail` reports
-          # as a failure of a check that passed.
-          openssl pkcs12 -in "$pfx" -passin pass:devmode -nokeys -clcerts 2>/dev/null \
-            | openssl x509 -noout -subject -dates -ext extendedKeyUsage -fingerprint -sha256 \
-            > "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
-          cat "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
-          grep -q 'CN = GR2toXBOX Dev Mode' "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
-          grep -q 'Code Signing' "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
+        run: python3 tools/ci/check_dev_signing_cert.py
       # Annotations are capped and the annotations API truncates; the log file is
       # the one place a compiler's full output survives. Uploaded always, so a
       # failed run can be read instead of guessed at.
