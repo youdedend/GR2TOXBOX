@@ -38,9 +38,10 @@ MemoryManager::MemoryManager() {
 #if defined(GR2_XBOX_UWP)
     // Linker::LoadModule maps eboot.bin and PRX segments into VMAType::Flexible
     // BEFORE SetupMemoryRegions() runs. Initialize direct and flexible physical
-    // pools to the Xbox console ceilings up front so early module mappings land
-    // inside [GuestDirectCeilingBytes, GuestDirectCeilingBytes + GuestFlexibleCeilingBytes)
-    // and match SetupMemoryRegions().
+    // pools to the console split -- direct memory up to GuestDirectCeilingBytes,
+    // the flexible pool above it -- so those module mappings land inside the
+    // flexible pool, and so that the clamp in SetupMemoryRegions() can only ever
+    // move the boundary between the pools down, never up.
     total_direct_size = Core::Xbox::GuestDirectCeilingBytes;
     total_flexible_size = Core::Xbox::GuestFlexibleCeilingBytes;
     dmem_map.clear();
@@ -77,61 +78,45 @@ MemoryManager::~MemoryManager() = default;
 
 void MemoryManager::SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1,
                                        bool use_extended_mem2) {
-    // Calculate actual direct and flexible memory sizes
-    const bool is_neo = ::Libraries::Kernel::sceKernelIsNeoMode();
-    auto total_size = is_neo ? ORBIS_KERNEL_TOTAL_MEM_PRO : ORBIS_KERNEL_TOTAL_MEM;
-    if (EmulatorSettings.IsDevKit()) {
-        total_size = is_neo ? ORBIS_KERNEL_TOTAL_MEM_DEV_PRO : ORBIS_KERNEL_TOTAL_MEM_DEV;
+    const MemoryRegionsRequest request{
+        .is_neo = ::Libraries::Kernel::sceKernelIsNeoMode() != 0,
+        .is_devkit = EmulatorSettings.IsDevKit(),
+        .extra_dmem_mb = EmulatorSettings.GetExtraDmemInMBytes(),
+        .extra_fmem_mb = EmulatorSettings.GetExtraFmemInMBytes(),
+        .flexible_size = flexible_size,
+        .use_extended_mem1 = use_extended_mem1,
+        .use_extended_mem2 = use_extended_mem2,
+    };
+    u64 new_direct_size = 0;
+    u64 new_flexible_size = 0;
+    const bool valid = ComputeMemoryRegions(request, new_direct_size, new_flexible_size);
+    ASSERT_MSG(valid, "Invalid guest memory budget after console clamp");
+    if (!valid) {
+        return;
     }
-    s32 extra_dmem = EmulatorSettings.GetExtraDmemInMBytes();
-    if (extra_dmem != 0) {
-        LOG_WARNING(Kernel_Vmm,
-                    "extraDmemInMbytes is {} MB! Old Direct Size: {:#x} -> New Direct Size: {:#x}",
-                    extra_dmem, total_size, total_size + extra_dmem * 1_MB);
-        total_size += extra_dmem * 1_MB;
-    }
-    s32 extra_fmem = EmulatorSettings.GetExtraFmemInMBytes();
-    if (extra_fmem != 0) {
-        LOG_WARNING(Kernel_Vmm, "extraFmemInMbytes is {} MB! Old Size: {:#x} -> New Size: {:#x}",
-                    extra_fmem, ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE,
-                    ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE + extra_fmem * 1_MB);
-        total_size += extra_fmem * 1_MB;
-        flexible_size += extra_fmem * 1_MB;
-    }
-    if (!use_extended_mem1 && is_neo) {
-        total_size -= 256_MB;
-    }
-    if (!use_extended_mem2 && !is_neo) {
-        total_size -= 128_MB;
-    }
-
-    // Xbox Series X|S: the UWP memory pool is 5,120 MiB in Game mode, shared by
-    // the CPU and the GPU, and the D3D12 backend reserves 1,200 MiB of it. The
-    // PS4 Pro devkit totals above (8+ GiB) would fail the very first commit
-    // with ERROR_COMMITMENT_LIMIT. Clamp before the maps are sized so that the
-    // physical maps, the backing file and the direct-memory view all agree.
-    Core::Xbox::ClampGuestMemoryRegions(total_size, flexible_size,
-                                        ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE);
-    ASSERT_MSG(total_size >= flexible_size &&
-                   flexible_size >= ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE,
-               "Invalid guest memory budget after console clamp");
-    Core::Xbox::LogStartupReport(
-        total_size - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE,
-        total_size - flexible_size,
-        flexible_size - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE);
+    Core::Xbox::LogStartupReport(new_direct_size + new_flexible_size, new_direct_size,
+                                 new_flexible_size);
 
     // Update stored totals
-    total_flexible_size = flexible_size - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE;
-    ASSERT_MSG(total_flexible_size >= flexible_usage, "Unable to shrink flexible memory size");
-    u64 old_direct_size = total_direct_size;
-    total_direct_size = total_size - flexible_size;
-
-    // Limit direct memory space to match actual limit
-    auto last_dmem_area = FindDmemArea(total_direct_size);
-    ASSERT_MSG(last_dmem_area->second.dma_type == PhysicalMemoryType::Free &&
-                   last_dmem_area->second.size >= old_direct_size - total_direct_size,
-               "Unable to shrink dmem map");
-    last_dmem_area->second.size -= (old_direct_size - total_direct_size);
+    const auto installed =
+        InstallMemoryRegions(dmem_map, fmem_map, total_direct_size, new_direct_size,
+                             new_flexible_size, flexible_usage, Core::Xbox::IsXboxUwpBuild());
+    ASSERT_MSG(installed != MemoryRegionsResult::FlexibleInUse,
+               "Unable to shrink flexible memory size");
+    ASSERT_MSG(installed != MemoryRegionsResult::DirectWouldGrow,
+               "Unable to grow the direct memory map");
+    ASSERT_MSG(installed != MemoryRegionsResult::DirectTailInUse, "Unable to shrink dmem map");
+    ASSERT_MSG(installed != MemoryRegionsResult::FlexiblePoolMisplaced,
+               "The flexible memory pool does not follow direct memory");
+    if (installed != MemoryRegionsResult::Ok) {
+        // The maps still hold the sizes the manager was built with, and so do the totals.
+        return;
+    }
+    total_direct_size = new_direct_size;
+    total_flexible_size = new_flexible_size;
+    // The address space preserves the contents of direct memory -- and of nothing
+    // else -- when a view is unmapped, so it has to know where direct memory ends.
+    impl.SetDirectMemoryEnd(total_direct_size);
 
     LOG_INFO(Kernel_Vmm, "Configured memory regions: flexible size = {:#x}, direct size = {:#x}",
              total_flexible_size, total_direct_size);

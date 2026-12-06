@@ -84,12 +84,16 @@ The package is signed by a certificate that the console does not know yet.
 
 Notes:
 
-* The certificate is **self-signed and generated per CI run** unless the
-  repository has signing secrets configured. It is valid for two years from the
-  build date. If your console rejects the package after a long time, install the
-  certificate from a newer release.
-* The **`.pfx` is never published** — only the public `.cer`. Publishing the
-  private key would let anyone sign a package your console trusts.
+* The certificate is **self-signed and the same one on every build**, so this is
+  a one-time step per console. Later releases install over the installed package
+  as an update; you do not have to upload the `.cer` again.
+* It is valid until the end of 2046. If your console ever rejects the package
+  because the certificate has expired, install the `.cer` from a newer release.
+* The signing key is a **Dev Mode sideloading key that is published with the
+  project** (`xbox/dev-signing.pfx`). That is deliberate: a package signed by a
+  different certificate is not an update of the installed one, and the console
+  makes you uninstall the old package first, which wipes the game's save data.
+  It is not a secret and must never be used for a Store submission.
 * The certificate's subject must equal the manifest's `Identity Publisher`. The
   packaging script checks this and fails the CI job if they diverge, because
   `signtool` alone reports it as an opaque `0x8007000B`.

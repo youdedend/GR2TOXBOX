@@ -478,6 +478,14 @@ _pkginfo.txt
 *.spc
 priconfig.pri
 resources.pri
+
+# The one exception: the Dev Mode sideloading key the Xbox package is signed with.
+# It is committed on purpose -- every build has to be signed by the same
+# certificate, or the console will not install a new package over the installed
+# one and the user has to uninstall first, which wipes their save data. It is a
+# public, throwaway-grade Dev Mode key (its .cer ships in every release so the
+# console can trust it), never a Store key. See scripts/ci/make_certificate.ps1.
+!xbox/dev-signing.pfx
 *.pri
 # Generated UWP packaging staging area
 uwp/staging/

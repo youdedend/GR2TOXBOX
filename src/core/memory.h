@@ -4,16 +4,20 @@
 
 #pragma once
 
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include "common/enum.h"
+#include "common/logging/log.h"
 #include "common/shared_first_mutex.h"
 #include "common/singleton.h"
 #include "common/types.h"
 #include "core/address_space.h"
 #include "core/libraries/kernel/memory.h"
+#include "core/uwp_memory.h"
 
 namespace Libraries::Kernel {
 struct OrbisQueryInfo;
@@ -316,6 +320,58 @@ public:
 
     void SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1, bool use_extended_mem2);
 
+    /// What the game and the launcher's presets ask for, as
+    /// `SetupMemoryRegions()` reads it from the emulator.
+    struct MemoryRegionsRequest {
+        bool is_neo{};
+        bool is_devkit{};
+        s32 extra_dmem_mb{};
+        s32 extra_fmem_mb{};
+        /// The flexible pool as the game's proc_param states it.
+        u64 flexible_size{};
+        bool use_extended_mem1{};
+        bool use_extended_mem2{};
+    };
+
+    /// Why sizing the direct and flexible memory regions failed.
+    enum class MemoryRegionsResult {
+        Ok,
+        /// Flexible memory already in use does not fit the new flexible size.
+        FlexibleInUse,
+        /// The new direct size is larger than the map the manager was built with.
+        DirectWouldGrow,
+        /// Direct memory at or above the new boundary is still allocated.
+        DirectTailInUse,
+        /// The flexible pool does not start where direct memory ends.
+        FlexiblePoolMisplaced,
+    };
+
+    /// Computes the direct and flexible memory totals for `request`, applying the
+    /// console clamp. Both sizes are committed bytes, without the flexible base.
+    /// False when the result is not a valid budget.
+    ///
+    /// This is the first half of `SetupMemoryRegions()`, and it is a pure function
+    /// of the request so that the console's arithmetic can be exercised on a host.
+    static bool ComputeMemoryRegions(const MemoryRegionsRequest& request, u64& direct_size,
+                                     u64& flexible_size);
+
+    /// Installs the totals `ComputeMemoryRegions()` produced into the physical maps.
+    ///
+    /// `dmem_map` covers `[0, old_direct_size)` and the flexible pool starts where
+    /// direct memory ends. `new_direct_size` is never larger than `old_direct_size`:
+    /// when it is equal the maps are already right and nothing is touched, and when
+    /// it is smaller direct memory is released from the top down -- everything at or
+    /// above the new boundary has to be free -- and, when `flexible_follows_direct`
+    /// is set, what was released joins the flexible pool so that the pool still
+    /// starts at the end of direct memory and its capacity equals
+    /// `new_flexible_size`. On a failure both maps are left exactly as they were.
+    ///
+    /// This is the second half of `SetupMemoryRegions()`.
+    static MemoryRegionsResult InstallMemoryRegions(PhysMap& dmem_map, PhysMap& fmem_map,
+                                                    u64 old_direct_size, u64 new_direct_size,
+                                                    u64 new_flexible_size, u64 flexible_usage,
+                                                    bool flexible_follows_direct);
+
     PAddr PoolExpand(PAddr search_start, PAddr search_end, u64 size, u64 alignment);
 
     PAddr Allocate(PAddr search_start, PAddr search_end, u64 size, u64 alignment, s32 memory_type);
@@ -436,6 +492,114 @@ private:
 
     friend class ::Core::Devtools::Widget::MemoryMapViewer;
 };
+
+inline bool MemoryManager::ComputeMemoryRegions(const MemoryRegionsRequest& request,
+                                                u64& direct_size, u64& flexible_size) {
+    // Calculate actual direct and flexible memory sizes
+    auto total_size = request.is_neo ? ORBIS_KERNEL_TOTAL_MEM_PRO : ORBIS_KERNEL_TOTAL_MEM;
+    if (request.is_devkit) {
+        total_size = request.is_neo ? ORBIS_KERNEL_TOTAL_MEM_DEV_PRO : ORBIS_KERNEL_TOTAL_MEM_DEV;
+    }
+    u64 flexible = request.flexible_size;
+    if (request.extra_dmem_mb != 0) {
+        LOG_WARNING(Kernel_Vmm,
+                    "extraDmemInMbytes is {} MB! Old Direct Size: {:#x} -> New Direct Size: {:#x}",
+                    request.extra_dmem_mb, total_size, total_size + request.extra_dmem_mb * 1_MB);
+        total_size += request.extra_dmem_mb * 1_MB;
+    }
+    if (request.extra_fmem_mb != 0) {
+        LOG_WARNING(Kernel_Vmm, "extraFmemInMbytes is {} MB! Old Size: {:#x} -> New Size: {:#x}",
+                    request.extra_fmem_mb, ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE,
+                    ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE + request.extra_fmem_mb * 1_MB);
+        total_size += request.extra_fmem_mb * 1_MB;
+        flexible += request.extra_fmem_mb * 1_MB;
+    }
+    if (!request.use_extended_mem1 && request.is_neo) {
+        total_size -= 256_MB;
+    }
+    if (!request.use_extended_mem2 && !request.is_neo) {
+        total_size -= 128_MB;
+    }
+
+    // Xbox Series X|S: the UWP memory pool is 5,120 MiB in Game mode, shared by
+    // the CPU and the GPU, and the D3D12 backend reserves 1,200 MiB of it. The
+    // PS4 Pro devkit totals above (8+ GiB) would fail the very first commit
+    // with ERROR_COMMITMENT_LIMIT. Clamp before the maps are sized so that the
+    // physical maps, the backing file and the direct-memory view all agree.
+    Core::Xbox::ClampGuestMemoryRegions(total_size, flexible, ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE);
+    if (total_size < flexible || flexible < ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE) {
+        return false;
+    }
+    direct_size = total_size - flexible;
+    flexible_size = flexible - ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE;
+    return true;
+}
+
+inline MemoryManager::MemoryRegionsResult MemoryManager::InstallMemoryRegions(
+    PhysMap& dmem_map, PhysMap& fmem_map, u64 old_direct_size, u64 new_direct_size,
+    u64 new_flexible_size, u64 flexible_usage, bool flexible_follows_direct) {
+    if (new_direct_size > old_direct_size) {
+        return MemoryRegionsResult::DirectWouldGrow;
+    }
+    if (new_flexible_size < flexible_usage) {
+        return MemoryRegionsResult::FlexibleInUse;
+    }
+    if (flexible_follows_direct &&
+        (fmem_map.empty() || fmem_map.begin()->second.base < old_direct_size)) {
+        // The flexible pool has to start where direct memory ends (or later,
+        // once the modules the linker loaded have taken its first pages).
+        return MemoryRegionsResult::FlexiblePoolMisplaced;
+    }
+    if (new_direct_size == old_direct_size) {
+        // The map already ends where direct memory ends: nothing to release.
+        return MemoryRegionsResult::Ok;
+    }
+
+    // Work on copies: a map that cannot be resized is left exactly as it was.
+    PhysMap dmem = dmem_map;
+    PhysMap fmem = fmem_map;
+
+    // Release direct memory from the top down. An area that straddles the new
+    // boundary is cut there; one that lies entirely above it is dropped.
+    auto it = dmem.end();
+    while (it != dmem.begin()) {
+        --it;
+        PhysicalMemoryArea& area = it->second;
+        if (area.GetEnd() <= new_direct_size) {
+            break;
+        }
+        if (area.dma_type != PhysicalMemoryType::Free) {
+            return MemoryRegionsResult::DirectTailInUse;
+        }
+        if (area.base >= new_direct_size) {
+            it = dmem.erase(it);
+            continue;
+        }
+        area.size = new_direct_size - area.base;
+        break;
+    }
+
+    if (flexible_follows_direct) {
+        // The flexible pool gains what direct memory released, so that it still
+        // starts where direct memory ends and its capacity equals the new
+        // flexible size.
+        const auto [released, inserted] = fmem.emplace(
+            new_direct_size,
+            PhysicalMemoryArea{new_direct_size, old_direct_size - new_direct_size});
+        if (!inserted) {
+            return MemoryRegionsResult::FlexiblePoolMisplaced;
+        }
+        const auto next = std::next(released);
+        if (next != fmem.end() && released->second.CanMergeWith(next->second)) {
+            released->second.size += next->second.size;
+            fmem.erase(next);
+        }
+    }
+
+    dmem_map = std::move(dmem);
+    fmem_map = std::move(fmem);
+    return MemoryRegionsResult::Ok;
+}
 
 using Memory = Common::Singleton<MemoryManager>;
 

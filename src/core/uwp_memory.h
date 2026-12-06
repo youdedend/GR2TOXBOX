@@ -45,11 +45,16 @@ namespace Core::Xbox {
 #endif
 inline constexpr u64 GuestMemoryCeilingBytes =
     static_cast<u64>(GR2_XBOX_GUEST_MEMORY_CEILING_MIB) * 1_MB;
-/// Guest direct memory, derived from the ceiling minus the flexible pool that
-/// SetupMemoryRegions() keeps for the GPU-side flexible mappings.
-inline constexpr u64 GuestDirectCeilingBytes = GuestMemoryCeilingBytes - 512_MB;
-/// Guest flexible memory at the ceiling.
+/// Guest flexible memory: the PS4's own pool size, and the floor on the console.
+/// The linker maps eboot.bin and every PRX segment into the flexible pool
+/// *before* `MemoryManager::SetupMemoryRegions()` runs, so the pool is never cut
+/// below what a PS4 gives the game -- only direct memory takes the cut.
 inline constexpr u64 GuestFlexibleCeilingBytes = 512_MB;
+/// Guest direct memory at its largest: the ceiling minus the flexible pool. The
+/// memory manager's physical maps are pre-initialized to exactly this split, so
+/// the flexible pool starts where direct memory ends and `SetupMemoryRegions()`
+/// never has to move the boundary up.
+inline constexpr u64 GuestDirectCeilingBytes = GuestMemoryCeilingBytes - GuestFlexibleCeilingBytes;
 
 /// Direct3D 12 resource heap budget (D3D12MA + residency management).
 inline constexpr u64 D3d12HeapBudgetBytes = 1200_MB;
@@ -113,11 +118,24 @@ inline constexpr u64 SeriesSCeilingBytes = 4600_MB;
 /// `total_size` is the guest's total physical memory (direct + flexible) as the
 /// game and the launcher's presets asked for; `flexible_size` is the flexible
 /// pool plus its base (`ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE`). The guest commit is
-/// `total_size - flexible_base`. On Xbox that is clamped to
-/// `GuestMemoryCeilingBytes`, taking the excess first out of the flexible pool
-/// (down to a 128 MiB floor that keeps the GPU flexible mappings alive) and
-/// then out of direct memory. Every clamp is logged: a silent clamp looks like
-/// a game bug later.
+/// `total_size - flexible_base`. On Xbox the pool is one fixed region of
+/// `GuestMemoryCeilingBytes`, and the clamp partitions it in full:
+///
+///   * direct memory is capped at `GuestDirectCeilingBytes`, which leaves the
+///     flexible pool alone -- the memory manager's maps are pre-initialized to
+///     that split and the modules already mapped into the flexible pool must
+///     stay inside it;
+///   * whatever the guest does not take as direct memory is flexible memory, so
+///     the two pools always add up to the ceiling and never overlap.
+///
+/// An earlier version of this clamp took the excess out of the flexible pool
+/// first (down to a 128 MiB floor) and only then out of direct memory. That
+/// produced a direct size *larger* than the map the memory manager was built
+/// with, and `SetupMemoryRegions()` asserted "Unable to shrink dmem map" on the
+/// console before the game ran a single instruction. Direct memory is the only
+/// pool that is cut now.
+///
+/// Every clamp is logged: a silent clamp looks like a game bug later.
 void ClampGuestMemoryRegions(u64& total_size, u64& flexible_size, u64 flexible_base);
 
 /// A warning to surface in the launcher when the package is running in App

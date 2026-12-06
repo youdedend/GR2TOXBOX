@@ -104,6 +104,9 @@ public:
     /// Controls whether unmapping a Direct physical slice saves its contents
     /// (disabled while `MemoryManager::Free` is releasing direct memory).
     void SetPreserveDirectOnUnmap(bool enable) noexcept;
+    /// Records where direct physical memory ends (see the implementation). The
+    /// value is only ever lowered.
+    void SetDirectMemoryEnd(PAddr end) noexcept;
     void DiscardDirectBacking(PAddr phys_addr, u64 size);
 
     /// Writes host bytes into a mapped guest virtual range even when the CPU

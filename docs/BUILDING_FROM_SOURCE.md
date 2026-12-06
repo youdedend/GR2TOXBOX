@@ -98,8 +98,12 @@ cmake --build build-uwp --parallel
 Then stamp, pack and sign:
 
 ```powershell
-# 1. Create a self-signed Dev Mode certificate. Its subject MUST match the
-#    manifest's Identity Publisher (the script verifies this).
+# 1. Prepare the Dev Mode signing certificate: the committed
+#    xbox/dev-signing.pfx, or GR2_CERT_PFX_BASE64 / GR2_CERT_PASSWORD if set.
+#    Its subject MUST match the manifest's Identity Publisher (the script
+#    verifies this). Do not generate a new one: a package signed by a
+#    different certificate is not an update of the installed one, and
+#    uninstalling the old one wipes the game's save data.
 ./scripts/ci/make_certificate.ps1 -OutDir xbox-package/signing
 
 # 2. Stage, run makepri, pack with makeappx, sign and verify with signtool.
@@ -118,16 +122,19 @@ Install with [docs/XBOX_DEV_MODE_GUIDE.md](XBOX_DEV_MODE_GUIDE.md).
 
 ### Signing with your own certificate
 
-The CI uses an ephemeral certificate unless the repository has:
+The CI signs with the certificate committed at `xbox/dev-signing.pfx` (password
+`devmode`) unless the repository has:
 
 | Secret | Contents |
 | --- | --- |
 | `GR2_CERT_PFX_BASE64` | your `.pfx`, base64-encoded |
 | `GR2_CERT_PASSWORD` | its password |
 
-If you use your own, edit `Identity Publisher` in `uwp/Package.appxmanifest` to
-match the certificate's subject. The packaging script fails the build when they
-disagree, which is cheaper than decoding `signtool`'s `0x8007000B`.
+The committed key is a Dev Mode sideloading key and is public by design; never
+use it for a Store submission. If you use your own, edit `Identity Publisher` in
+`uwp/Package.appxmanifest` to match the certificate's subject. The packaging
+script fails the build when they disagree, which is cheaper than decoding
+`signtool`'s `0x8007000B`.
 
 ---
 

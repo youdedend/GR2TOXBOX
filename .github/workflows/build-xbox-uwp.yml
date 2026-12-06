@@ -60,8 +60,13 @@ concurrency:
 
 env:
   BUILD_TYPE: Release
-  # Pinned so the console package is reproducible between runs.
-  GR2_VERSION: "1.0.0.0"
+  # The MSIX version has to increase on every run, or the console will not take
+  # the package as an update of the installed one: Dev Mode deployment compares
+  # the version, and a same-version package is refused until the app is
+  # uninstalled -- which wipes LocalState, i.e. the user's save data. The run
+  # number is unique per workflow and only ever goes up, so 1.0.<run>.0 is
+  # strictly increasing without any state having to be stored anywhere.
+  GR2_VERSION: "1.0.${{ github.run_number }}.0"
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -117,6 +122,33 @@ jobs:
         run: tools/shadnet/check_generated.sh
       - name: Compile and run the host-portable units
         run: tools/ci/local_precheck.sh
+      # The Dev Mode certificate is committed, because the package must be signed
+      # by the same certificate on every run for the console to install it over
+      # the previous build (see scripts/ci/make_certificate.ps1). A .pfx that is
+      # re-exported with OpenSSL 3 defaults (AES-256 + SHA-256 MAC) cannot be read
+      # by Windows at all: the runner fails with "The specified network password
+      # is not correct", which looks like a wrong password and is not one. Verify
+      # the file here, where it costs seconds, instead of at the end of a
+      # 25-minute Windows job.
+      - name: Verify the committed Dev Mode signing certificate
+        run: |
+          set -euo pipefail
+          pfx=xbox/dev-signing.pfx
+          test -s "$pfx"
+          info=$(openssl pkcs12 -in "$pfx" -passin pass:devmode -info -nokeys -clcerts -noout 2>&1)
+          grep -q 'MAC: sha1' <<<"$info"
+          grep -q 'pbeWithSHA1And3-KeyTripleDES-CBC' <<<"$info"
+          keyinfo=$(openssl pkcs12 -in "$pfx" -passin pass:devmode -info -nocerts -noout 2>&1)
+          grep -q 'pbeWithSHA1And3-KeyTripleDES-CBC' <<<"$keyinfo"
+          # No `grep -q` at the end of a pipeline: it exits on the first match and
+          # the writer behind it can then die of SIGPIPE, which `pipefail` reports
+          # as a failure of a check that passed.
+          openssl pkcs12 -in "$pfx" -passin pass:devmode -nokeys -clcerts 2>/dev/null \
+            | openssl x509 -noout -subject -dates -ext extendedKeyUsage -fingerprint -sha256 \
+            > "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
+          cat "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
+          grep -q 'CN = GR2toXBOX Dev Mode' "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
+          grep -q 'Code Signing' "${RUNNER_TEMP:-/tmp}/dev-signing.txt"
       # Annotations are capped and the annotations API truncates; the log file is
       # the one place a compiler's full output survives. Uploaded always, so a
       # failed run can be read instead of guessed at.
@@ -463,7 +495,11 @@ jobs:
             test-host-run.log
           if-no-files-found: ignore
 
-      - name: Create the Dev Mode signing certificate
+      # One stable certificate. With the secrets unset this uses the committed
+      # xbox/dev-signing.pfx, so every build is signed by the same key and the
+      # console installs it over the previous build instead of demanding an
+      # uninstall that would wipe LocalState.
+      - name: Prepare the Dev Mode signing certificate
         shell: pwsh
         env:
           GR2_CERT_PFX_BASE64: ${{ secrets.GR2_CERT_PFX_BASE64 }}
@@ -666,6 +702,10 @@ jobs:
           **Xbox Series X|S** — sideload \`.msix\` with the included \`.cer\` through
           Xbox Device Portal, then set the app's type to **Game** (not App) or it
           will run out of memory at boot. See \`docs/XBOX_DEV_MODE_GUIDE.md\`.
+
+          Every build is signed by the same Dev Mode certificate and carries a
+          higher version, so it installs over the previous build as an update.
+          Do not uninstall first: that wipes the app's LocalState (save data).
 
           This release contains no game data. You must supply your own legally
           dumped Gravity Rush 2 (PS4) v1.11 files.

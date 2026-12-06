@@ -998,6 +998,40 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
     done
 fi
 
+# The Xbox memory budget and the physical-map resize that installs it
+# (`MemoryManager::ComputeMemoryRegions()` / `InstallMemoryRegions()`).
+#
+# Built four ways. The desktop build leaves the console clamp inactive, so the
+# same test then checks the upstream PS4 arithmetic; the console build defines
+# GR2_XBOX_UWP and checks what the Xbox package actually runs -- including the
+# regression for the "Unable to shrink dmem map" assertion that stopped the boot
+# one line before eboot.bin. Both are also run under ASan/UBSan, because the
+# resize walks and rewrites the physical maps by hand.
+if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
+    for config in desktop-host desktop-asan-ubsan console-host console-asan-ubsan; do
+        sanitize=()
+        uwp_defs=()
+        case "$config" in
+            *asan-ubsan)
+                sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie) ;;
+        esac
+        case "$config" in
+            console-*) uwp_defs=(-DGR2_XBOX_UWP=1) ;;
+        esac
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" "${uwp_defs[@]}" \
+                -I"$DEPS_ROOT/ext-boost" -DGR2_XBOX_BUDGET_SELFTEST -DFMT_HEADER_ONLY \
+                src/tests/xbox_memory_budget_test.cpp src/core/uwp_memory.cpp \
+                src/tests/selftest_log.cpp -o "$OUT/memory-budget-$config" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/memory-budget-$config" >"$OUT/run" 2>&1; then
+            echo "  ok   Xbox memory $config: $(tail -1 "$OUT/run")"
+        else
+            echo "  FAIL Xbox memory $config tests"; cat "$OUT/err"; tail -15 "$OUT/run"
+            annotate_log "src/tests/xbox_memory_budget_test.cpp" "$OUT/err"
+            failures=$((failures + 1))
+        fi
+    done
+fi
+
 # Production UI state helpers: no copied renderer logic in the tests.
 if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
     for mode in host asan-ubsan; do
@@ -1123,7 +1157,6 @@ fi
 if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
     echo "local_precheck: building and running the self-tests"
     for pair in "xbox_chords_test:chords:GR2_CHORDS_SELFTEST" \
-                "xbox_memory_budget_test:memory:GR2_XBOX_BUDGET_SELFTEST" \
                 "display_mode_test:display:GR2_DISPLAY_SELFTEST"; do
         test=${pair%%:*}
         rest=${pair#*:}
@@ -1131,7 +1164,6 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
         def=${rest#*:}
         case "$name" in
             chords) srcs=(src/tests/xbox_chords_test.cpp src/uwp/chords.cpp src/tests/selftest_log.cpp) ;;
-            memory) srcs=(src/tests/xbox_memory_budget_test.cpp src/core/uwp_memory.cpp src/tests/selftest_log.cpp) ;;
             # Header-only: the plan arithmetic has no .cpp to link against.
             display) srcs=(src/tests/display_mode_test.cpp) ;;
         esac

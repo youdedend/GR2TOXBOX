@@ -259,46 +259,41 @@ void ClampGuestMemoryRegions(u64& total_size, u64& flexible_size, u64 flexible_b
     if (!IsXboxUwpBuild()) {
         return;
     }
+    if (total_size < flexible_size || flexible_size < flexible_base) {
+        // Not a budget: direct memory or the flexible pool would be negative.
+        // Leave it to the caller's own checks rather than wrapping a subtraction.
+        return;
+    }
 
     // Work in committed bytes throughout. The flexible base is address space,
     // not memory, so it never counts against the ceiling.
     const u64 before_total = total_size;
-    if (total_size < flexible_size) {
-        return; // malformed request; leave it to the caller's own checks
-    }
-    u64 direct = total_size - flexible_size;
-    u64 flex = flexible_size - flexible_base;
+    const u64 before_direct = total_size - flexible_size;
+    const u64 before_flex = flexible_size - flexible_base;
 
-    if (direct + flex <= GuestMemoryCeilingBytes) {
-        return;
-    }
-
-    u64 excess = direct + flex - GuestMemoryCeilingBytes;
-
-    // Shrink the flexible pool first, down to a floor that still leaves the
-    // GPU's flexible mappings room to breathe.
-    constexpr u64 FlexibleFloor = 128_MB;
-    if (flex > FlexibleFloor) {
-        const u64 take = std::min(excess, flex - FlexibleFloor);
-        flex -= take;
-        excess -= take;
-    }
-
-    // Whatever is left comes out of direct memory. The clamp is hard: a partial
-    // clamp would still fail at the first oversized commit.
-    direct = excess >= direct ? 0 : direct - excess;
-    excess = 0;
+    // Direct memory stops where the flexible pool begins. The memory manager
+    // builds its physical maps with direct memory ending exactly there, and the
+    // modules the linker loads before this runs are already mapped into the
+    // flexible pool above it; direct memory that grew past the boundary would
+    // overlap them.
+    const u64 direct = std::min(before_direct, GuestDirectCeilingBytes);
+    // The console's pool is one fixed region and is always partitioned in full:
+    // what is not direct memory is flexible memory. The flexible pool is then a
+    // superset of what was mapped before this ran, whatever the guest asked for.
+    const u64 flex = GuestMemoryCeilingBytes - direct;
 
     total_size = direct + flexible_base + flex;
     flexible_size = flexible_base + flex;
 
+    if (direct == before_direct && flex == before_flex) {
+        return;
+    }
     LOG_WARNING(Core,
                 "Xbox memory clamp: guest commit {} MiB -> {} MiB "
                 "(direct {} MiB, flexible {} MiB; ceiling {} MiB, pool {} MiB, App mode: {})",
                 (before_total - flexible_base) / 1_MB, (total_size - flexible_base) / 1_MB,
-                direct / 1_MB, flex / 1_MB,
-                GuestMemoryCeilingBytes / 1_MB, PlatformPoolBytes / 1_MB,
-                IsAppModeMemoryPool() ? "yes" : "no");
+                direct / 1_MB, flex / 1_MB, GuestMemoryCeilingBytes / 1_MB,
+                PlatformPoolBytes / 1_MB, IsAppModeMemoryPool() ? "yes" : "no");
 }
 
 void LogStartupReport(u64 guest_commit_bytes, u64 direct_bytes, u64 flexible_bytes) {

@@ -31,6 +31,8 @@ STEP 1 - INSTALL THE CERTIFICATE (once per console)
   4. Upload  GR2port-XboxDevMode.cer
   5. The console now trusts packages this build signed.
 
+  Every build is signed by the same certificate, so you only do this once.
+
   If you see "0x800B0109" later, this step was skipped.
 
 
@@ -39,6 +41,11 @@ STEP 2 - INSTALL THE PACKAGE
   1. Still in Xbox Device Portal, go to  Home > "My games & apps" > Add
   2. Choose  GR2port-XboxSeriesXS-UWP_x64.msix
   3. Wait for "Package installed".
+
+  Updating to a newer build: repeat this step with the new .msix. Its version is
+  higher and it is signed by the same certificate, so the console installs it
+  over the installed package and keeps your saves and caches. Do NOT uninstall
+  first - uninstalling deletes the app's LocalState, i.e. your save data.
 
 
 STEP 3 - CHANGE THE APP TYPE TO "GAME"   *** DO NOT SKIP THIS ***

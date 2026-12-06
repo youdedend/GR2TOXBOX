@@ -431,13 +431,13 @@ struct AddressSpace::Impl {
 
 #if defined(GR2_XBOX_UWP)
     void SaveDirectSliceLocked(PAddr phys_addr, VAddr virtual_addr, u64 size, ULONG cur_prot) {
+        const u64 direct_limit = DirectMemoryEnd();
         if (!preserve_direct_on_unmap.load(std::memory_order_acquire) ||
             direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
-            phys_addr >= Core::Xbox::GuestDirectCeilingBytes || size == 0) {
+            phys_addr >= direct_limit || size == 0) {
             return;
         }
-        const u64 clamped_end =
-            std::min<u64>(phys_addr + size, Core::Xbox::GuestDirectCeilingBytes);
+        const u64 clamped_end = std::min<u64>(phys_addr + size, direct_limit);
         u64 remaining = clamped_end - phys_addr;
         if (cur_prot == PAGE_NOACCESS) {
             DWORD old_prot{};
@@ -466,12 +466,11 @@ struct AddressSpace::Impl {
 
     void RestoreDirectSlicesLocked(PAddr phys_addr, void* dst_ptr, u64 size) {
         if (direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
-            phys_addr >= Core::Xbox::GuestDirectCeilingBytes || size == 0 ||
-            saved_direct_extents.empty()) {
+            phys_addr >= DirectMemoryEnd() || size == 0 || saved_direct_extents.empty()) {
             return;
         }
         const u64 clamped_end =
-            std::min<u64>(phys_addr + size, Core::Xbox::GuestDirectCeilingBytes);
+            std::min<u64>(phys_addr + size, DirectMemoryEnd());
         const auto query = boost::icl::interval<PAddr>::right_open(phys_addr, clamped_end);
         const auto overlap = saved_direct_extents & query;
         auto* dst_base = static_cast<u8*>(dst_ptr);
@@ -555,7 +554,7 @@ struct AddressSpace::Impl {
                 cur_off += got;
                 remaining -= got;
             }
-        } else if (fd == -1 && phys_addr != -1 && phys_addr < Core::Xbox::GuestDirectCeilingBytes) {
+        } else if (fd == -1 && phys_addr != -1 && phys_addr < DirectMemoryEnd()) {
             RestoreDirectSlicesLocked(phys_addr, ptr, size);
         }
         if (prot != PAGE_READWRITE) {
@@ -664,7 +663,7 @@ struct AddressSpace::Impl {
         s32 fd = region->fd;
 
 #if defined(GR2_XBOX_UWP)
-        if (fd == -1 && phys_base != -1 && phys_base < Core::Xbox::GuestDirectCeilingBytes) {
+        if (fd == -1 && phys_base != -1 && phys_base < DirectMemoryEnd()) {
             SaveDirectSliceLocked(phys_base, virtual_addr, size, prot);
         }
         const bool ret = WinCompat::VirtualFreeCompat(process, reinterpret_cast<PVOID>(virtual_addr),
@@ -1080,6 +1079,22 @@ struct AddressSpace::Impl {
         return true;
     }
 
+#if defined(GR2_XBOX_UWP)
+    /// Where direct physical memory ends. Guest physical memory is one contiguous
+    /// pool -- direct memory first, the flexible pool after it -- so a direct
+    /// slice keeps its contents across an unmap only below this boundary.
+    /// `MemoryManager::SetupMemoryRegions()` lowers it when it shrinks direct
+    /// memory; it is only ever lowered, so a slice can never be saved past it.
+    void SetDirectMemoryEnd(PAddr end) noexcept {
+        if (end < direct_end.load(std::memory_order_relaxed)) {
+            direct_end.store(end, std::memory_order_release);
+        }
+    }
+    [[nodiscard]] PAddr DirectMemoryEnd() const noexcept {
+        return direct_end.load(std::memory_order_acquire);
+    }
+#endif
+
     boost::icl::interval_set<VAddr> GetUsableRegions() {
         boost::icl::interval_set<VAddr> reserved_regions;
         for (auto region : regions) {
@@ -1095,6 +1110,7 @@ struct AddressSpace::Impl {
     std::vector<void*> reserved_allocations;
     HANDLE direct_backing_file{INVALID_HANDLE_VALUE};
     boost::icl::interval_set<PAddr> saved_direct_extents;
+    std::atomic<PAddr> direct_end{Core::Xbox::GuestDirectCeilingBytes};
     std::atomic<bool> preserve_direct_on_unmap{true};
     std::unique_ptr<Core::Xbox::GuestPagePager> guest_page_pager;
 #endif
@@ -1451,6 +1467,14 @@ void AddressSpace::SetPreserveDirectOnUnmap(bool enable) noexcept {
     impl->preserve_direct_on_unmap.store(enable, std::memory_order_release);
 #else
     (void)enable;
+#endif
+}
+
+void AddressSpace::SetDirectMemoryEnd(PAddr end) noexcept {
+#if defined(GR2_XBOX_UWP)
+    impl->SetDirectMemoryEnd(end);
+#else
+    (void)end;
 #endif
 }
 

@@ -32,9 +32,25 @@ patterns=(
     '\.cer$' '\.pfx$' '\.pvk$' '\.spc$'
 )
 
+# The single deliberate exception: the Dev Mode sideloading key the Xbox package
+# is signed with. Every build has to be signed by the same certificate or the
+# console will not install a new package over the installed one and the user has
+# to uninstall first, which wipes their save data. It is a public, throwaway-grade
+# Dev Mode key -- its .cer ships in every release so the console can trust it --
+# and never a Store key. See scripts/ci/make_certificate.ps1.
+allowed=('^xbox/dev-signing\.pfx$')
+
 violations=0
 for f in "${files[@]:-}"; do
     [[ -z "$f" ]] && continue
+    is_allowed=0
+    for a in "${allowed[@]}"; do
+        if [[ "$f" =~ $a ]]; then
+            is_allowed=1
+            break
+        fi
+    done
+    (( is_allowed )) && continue
     for p in "${patterns[@]}"; do
         if [[ "$f" =~ $p ]]; then
             echo "::error file=$f::Forbidden game data or package output: $f"
@@ -52,4 +68,4 @@ if (( violations > 0 )); then
     exit 1
 fi
 
-echo "OK: no copyrighted game data or package output is tracked (${#files[@]} files checked)."
+echo "OK: no copyrighted game data or package output is tracked (${#files[@]} files checked; xbox/dev-signing.pfx is the one allowed Dev Mode key)."
