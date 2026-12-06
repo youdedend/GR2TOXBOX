@@ -68,12 +68,13 @@ if ($env:GR2_CERT_PFX_BASE64 -and $env:GR2_CERT_PASSWORD) {
     $password = $CommittedPfxPassword
 }
 
-# X509Certificate2 with the password. The Get-PfxCertificate call that used to
-# sit here was both dead (overwritten on the next line) and a hang: a protected
-# .pfx makes it prompt on stdin, which nothing answers in CI.
-$secure = ConvertTo-SecureString -String $password -AsPlainText -Force
-$cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
-    $pfxPath, $secure)
+# X509Certificate2 with the password, and the same EphemeralKeySet the packaging
+# script uses, so no key container is left behind on the runner. The
+# Get-PfxCertificate call that used to sit here was both dead (overwritten on the
+# next line) and a hang: a protected .pfx makes it prompt on stdin, which nothing
+# answers in CI.
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    (Resolve-Path $pfxPath).Path, $password, 'EphemeralKeySet')
 try {
     if (-not $cert.HasPrivateKey) {
         throw "The signing certificate at $pfxPath has no private key."

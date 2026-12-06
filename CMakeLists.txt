@@ -1668,6 +1668,14 @@ add_executable(xbox_memory_budget_selftest
 target_include_directories(xbox_memory_budget_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+# The test drives MemoryManager::ComputeMemoryRegions() and
+# InstallMemoryRegions(), which live in core/memory.h; that header includes
+# core/address_space.h, which uses Boost.Interval. Without this the Windows jobs
+# fail to compile the test with "boost/icl/separate_interval_set.hpp: No such
+# file or directory".
+if (TARGET Boost::headers)
+    target_link_libraries(xbox_memory_budget_selftest PRIVATE Boost::headers)
+endif()
 target_compile_definitions(xbox_memory_budget_selftest PRIVATE GR2_XBOX_BUDGET_SELFTEST)
 # src/core/uwp_memory.cpp reaches the logger, which is spdlog+fmt based. The
 # tests are "dependency-free" in the sense that they need no test framework, not
