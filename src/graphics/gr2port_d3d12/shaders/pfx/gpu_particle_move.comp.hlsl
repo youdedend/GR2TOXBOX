@@ -2142,12 +2142,12 @@ void PfxProgram() {
                                                                                                             s43 = 0x3b2ffdb3u;
                                                                                                             if (exec_lo != 0u) {
                                                                                                                 v16 = u(f(v15) * f(v18));
-                                                                                                                v19 = u(fma(f(v14), f(s43), f(s43)));
+                                                                                                                v19 = u(mad(f(v14), f(s43), f(s43)));
                                                                                                             }
                                                                                                             s43 = 0x3df15befu;
                                                                                                             if (exec_lo != 0u) {
                                                                                                                 v19 = u(f(v16) * f(0x39c90930u) + f(v19));
-                                                                                                                v14 = u(fma(f(v14), f(s43), f(s43)));
+                                                                                                                v14 = u(mad(f(v14), f(s43), f(s43)));
                                                                                                                 v20 = 0x3921c939u;
                                                                                                                 v19 = u(f(0x3c014caeu) + f(v19));
                                                                                                                 v20 = u(f(v20) * f(v18) + f(0x3a8197e8u));
@@ -2172,12 +2172,12 @@ void PfxProgram() {
                                                                                                             s43 = 0x3b2ffdb3u;
                                                                                                             if (exec_lo != 0u) {
                                                                                                                 v15 = u(f(v16) * f(v18));
-                                                                                                                v19 = u(fma(-f(v14), f(s43), f(s43)));
+                                                                                                                v19 = u(mad(-f(v14), f(s43), f(s43)));
                                                                                                             }
                                                                                                             s43 = 0x3df15befu;
                                                                                                             if (exec_lo != 0u) {
                                                                                                                 v19 = u(f(v15) * f(0x39c90930u) + f(v19));
-                                                                                                                v14 = u(fma(-f(v14), f(s43), f(s43)));
+                                                                                                                v14 = u(mad(-f(v14), f(s43), f(s43)));
                                                                                                                 v20 = 0x3921c939u;
                                                                                                                 v19 = u(f(0x3c014caeu) + f(v19));
                                                                                                                 v20 = u(f(v20) * f(v18) + f(0x3a8197e8u));
@@ -18470,14 +18470,14 @@ void PfxProgram() {
                                                                                         v17 =
                                                                                             u(f(v15) * f(v18));
                                                                                         v23 =
-                                                                                            u(fma(f(v14), f(s4), f(s4)));
+                                                                                            u(mad(f(v14), f(s4), f(s4)));
                                                                                     }
                                                                                     s4 = 0x3df15befu;
                                                                                     if (exec_lo != 0u) {
                                                                                         v23 =
                                                                                             u(f(v17) * f(0x39c90930u) + f(v23));
                                                                                         v14 =
-                                                                                            u(fma(f(v14), f(s4), f(s4)));
+                                                                                            u(mad(f(v14), f(s4), f(s4)));
                                                                                         v24 =
                                                                                             0x3921c939u;
                                                                                         v23 =
@@ -18519,14 +18519,14 @@ void PfxProgram() {
                                                                                         v15 =
                                                                                             u(f(v17) * f(v18));
                                                                                         v23 =
-                                                                                            u(fma(-f(v14), f(s4), f(s4)));
+                                                                                            u(mad(-f(v14), f(s4), f(s4)));
                                                                                     }
                                                                                     s4 = 0x3df15befu;
                                                                                     if (exec_lo != 0u) {
                                                                                         v23 =
                                                                                             u(f(v15) * f(0x39c90930u) + f(v23));
                                                                                         v14 =
-                                                                                            u(fma(-f(v14), f(s4), f(s4)));
+                                                                                            u(mad(-f(v14), f(s4), f(s4)));
                                                                                         v24 =
                                                                                             0x3921c939u;
                                                                                         v23 =

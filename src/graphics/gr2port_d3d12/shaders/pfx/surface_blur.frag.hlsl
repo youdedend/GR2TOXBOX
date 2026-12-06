@@ -199,8 +199,8 @@ void game_main() {
         v30 = u(sqrt(f(v2)));
         v2 = u((f(v0) * f(v30)) * 2.0);
         v1 = u((f(v1) * f(v30)) * 2.0);
-        v3 = u(fma(-f(v3), 2.0, 2.0));
-        v0 = u(fma(-f(v29), f(s10), f(s10)));
+        v3 = u(mad(-f(v3), 2.0, 2.0));
+        v0 = u(mad(-f(v29), f(s10), f(s10)));
         v0 = u(f(v3) + f(v0));
         v3 = u(sqrt(f(v28)));
         v26 = u(f(v26) * f(v3));
@@ -211,7 +211,7 @@ void game_main() {
         v2 = u(f(v25) * f(v25) + f(v2));
         v1 = u(1.0 - f(v2));
         v1 = u(sqrt(f(v1)));
-        v2 = u(fma(-f(v2), f(s11), f(s11)));
+        v2 = u(mad(-f(v2), f(s11), f(s11)));
         v25 = u(f(v25) * f(v1));
         v3 = u(f(v25) * f(0x3f999999u) + f(v3));
         v24 = u(f(v24) * f(v1));
@@ -226,7 +226,7 @@ void game_main() {
         v2 = u(f(v22) * f(0x3fb33333u) + f(v24));
         v22 = u(f(v20) * f(v20));
         v22 = u(f(v21) * f(v21) + f(v22));
-        v1 = u(fma(-f(v1), f(s12), f(s12)));
+        v1 = u(mad(-f(v1), f(s12), f(s12)));
         v1 = u(f(v0) + f(v1));
         v0 = u(f(v23) * f(0x3fb33333u) + f(v3));
         v3 = u(1.0 - f(v22));
@@ -238,10 +238,10 @@ void game_main() {
         v21 = u(f(v19) * f(v19) + f(v21));
         v20 = u(1.0 - f(v21));
         v20 = u(sqrt(f(v20)));
-        v21 = u(fma(-f(v21), f(s15), f(s15)));
+        v21 = u(mad(-f(v21), f(s15), f(s15)));
         v18 = u(f(v18) * f(v20));
         v0 = u(f(v3) * f(0x3fccccccu) + f(v0));
-        v22 = u(fma(-f(v22), f(s13), f(s13)));
+        v22 = u(mad(-f(v22), f(s13), f(s13)));
         v1 = u(f(v1) + f(v22));
         v22 = u(f(v19) * f(v20));
         v1 = u(f(v1) + f(v21));
@@ -263,7 +263,7 @@ void game_main() {
         v7 = u(1.0 - f(v2));
         v8 = 0x0u;
         v9 = u(f(v22) * f(0x3fe66666u) + f(v0));
-        v0 = u(fma(-f(v2), f(s15), f(s15)));
+        v0 = u(mad(-f(v2), f(s15), f(s15)));
         v2 = 0x0u;
         v11 = 0x0u;
         v12 = u(f(v1) + f(v0));
@@ -306,7 +306,7 @@ void game_main() {
         v7 = u(f(v14) * f(v14) + f(v7));
         v6 = u(1.0 - f(v7));
         v9 = u(sqrt(f(v6)));
-        v8 = u(fma(-f(v7), f(s11), f(s11)));
+        v8 = u(mad(-f(v7), f(s11), f(s11)));
         v7 = u(f(v13) * f(v9));
         v6 = u(f(v14) * f(v9));
         v10 = u(f(v20) * f(v20));
@@ -315,14 +315,14 @@ void game_main() {
         v13 = u(sqrt(f(v9)));
         v9 = u(f(v18) * f(v18));
         v9 = u(f(v19) * f(v19) + f(v9));
-        v14 = u(fma(-f(v10), f(s13), f(s13)));
+        v14 = u(mad(-f(v10), f(s13), f(s13)));
         v11 = u(f(v21) * f(v13));
         v13 = u(f(v20) * f(v13));
         v10 = u(f(v13) * f(0x3fccccccu) + f(v16));
         v13 = u(f(v12) + f(v14));
         v12 = u(1.0 - f(v9));
         v12 = u(sqrt(f(v12)));
-        v9 = u(fma(-f(v9), f(s12), f(s12)));
+        v9 = u(mad(-f(v9), f(s12), f(s12)));
         v9 = u(f(v13) + f(v9));
         v13 = u(f(v18) * f(v12));
         v10 = u(f(v13) * f(0x3fb33333u) + f(v10));
@@ -336,7 +336,7 @@ void game_main() {
         v10 = u(f(v5) * f(v5) + f(v10));
         v9 = u(1.0 - f(v10));
         v9 = u(sqrt(f(v9)));
-        v10 = u(fma(-f(v10), f(s10), f(s10)));
+        v10 = u(mad(-f(v10), f(s10), f(s10)));
         v10 = u(f(v8) + f(v10));
         v8 = u(f(v5) * f(v9));
         v5 = u(f(0xc10cccccu) + f(v10));

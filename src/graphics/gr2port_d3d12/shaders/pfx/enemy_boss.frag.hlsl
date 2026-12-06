@@ -220,12 +220,12 @@ void PfxProgram() {
                 s15 = 0xbb2ffdb3u;
                 if (exec_lo != 0u) {
                     v6 = u(f(v5) * f(v22));
-                    v23 = u(fma(f(v21), f(s15), f(s15)));
+                    v23 = u(mad(f(v21), f(s15), f(s15)));
                 }
                 s15 = 0xbdf15befu;
                 if (exec_lo != 0u) {
                     v23 = u(f(v6) * f(0xb9c90930u) + f(v23));
-                    v21 = u(fma(f(v21), f(s15), f(s15)));
+                    v21 = u(mad(f(v21), f(s15), f(s15)));
                     v32 = 0xb921c939u;
                     v23 = u(f(0xbc014caeu) + f(v23));
                     v32 = u(f(v32) * f(v22) + f(0xba8197e8u));
@@ -250,12 +250,12 @@ void PfxProgram() {
                 s15 = 0xbb2ffdb3u;
                 if (exec_lo != 0u) {
                     v5 = u(f(v6) * f(v22));
-                    v23 = u(fma(-f(v21), f(s15), f(s15)));
+                    v23 = u(mad(-f(v21), f(s15), f(s15)));
                 }
                 s15 = 0xbdf15befu;
                 if (exec_lo != 0u) {
                     v23 = u(f(v5) * f(0xb9c90930u) + f(v23));
-                    v21 = u(fma(-f(v21), f(s15), f(s15)));
+                    v21 = u(mad(-f(v21), f(s15), f(s15)));
                     v32 = 0xb921c939u;
                     v23 = u(f(0xbc014caeu) + f(v23));
                     v32 = u(f(v32) * f(v22) + f(0xba8197e8u));

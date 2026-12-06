@@ -465,7 +465,7 @@ void PfxProgram() {
                 }
                 if (exec_lo != 0u) {
                     v11 = u(f(v17) * f(v10));
-                    v10 = u(fma(-f(v18), 2.0, 2.0));
+                    v10 = u(mad(-f(v18), 2.0, 2.0));
                     v13 = u(f(v18) * f(v16));
                     v20 = u(2.0 * f(v13) + f(v20));
                     v13 = u(2.0 * f(v13));
@@ -494,7 +494,7 @@ void PfxProgram() {
                     v2 = u(2.0 * f(v10) + f(v11));
                     v10 = u(2.0 * f(v10));
                     v2 = u(f(v10) * f(v8) + f(v2));
-                    v10 = u(fma(-f(v9), 2.0, 2.0));
+                    v10 = u(mad(-f(v9), 2.0, 2.0));
                     v9 = u(1.0 - f(v9));
                     v9 = u(f(v9) * f(v14));
                     v10 = u(-2.0 * f(v9) + f(v10));
@@ -504,7 +504,7 @@ void PfxProgram() {
                     v8 = u(2.0 * f(v1) + f(v8));
                     v1 = (vcc_lo & 1u) != 0u ? 0xbf800000u : 0x0u;
                     v8 = u(f(v9) * f(v1) + f(v8));
-                    v9 = u(fma(-f(v0), 2.0, 2.0));
+                    v9 = u(mad(-f(v0), 2.0, 2.0));
                     v0 = u(1.0 - f(v0));
                     v0 = u(f(v0) * f(v3));
                     v9 = u(-2.0 * f(v0) + f(v9));

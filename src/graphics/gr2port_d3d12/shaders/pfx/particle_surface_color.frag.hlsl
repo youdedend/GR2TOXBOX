@@ -263,10 +263,10 @@ void PfxProgram() {
                     v22 = u(attr2.w);
                     v21 = u(1.0 - f(v22));
                     v15 = u(attr1.y);
-                    v20 = u(fma(-f(v22), 2.0, 2.0));
+                    v20 = u(mad(-f(v22), 2.0, 2.0));
                     v18 = u(attr3.x);
                     v17 = u(1.0 - f(v18));
-                    v16 = u(fma(-f(v18), 2.0, 2.0));
+                    v16 = u(mad(-f(v18), 2.0, 2.0));
                     v5 = u(f(v13) * f(v5));
                     v13 = u(attr1.z);
                     v0 = u(attr3.y);
@@ -292,7 +292,7 @@ void PfxProgram() {
                     v9 = u(-f(s28) * f(v14) + f(v9));
                     v1 = packHalf2x16(float2(f(v9), f(v12)));
                     v9 = packHalf2x16(float2(f(v10), f(v23)));
-                    v10 = u(fma(-f(v0), 2.0, 2.0));
+                    v10 = u(mad(-f(v0), 2.0, 2.0));
                     v23 = u(f(s20) * f(v2));
                     v2 = u(f(s22) * f(v4));
                     v4 = u(f(s16) * f(v6) + -f(v23));

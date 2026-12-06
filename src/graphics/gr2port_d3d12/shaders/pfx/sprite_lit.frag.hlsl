@@ -1675,7 +1675,7 @@ void PfxProgram() {
         }
         vcc_lo = 0x3e7ffe10u;
         if (exec_lo != 0u) {
-            v7 = u(fma(f(v6), f(v7), f(vcc_lo)));
+            v7 = u(mad(f(v6), f(v7), f(vcc_lo)));
             v7 = u(frac(f(v7)));
             v6 = u(f(0x3e22f983u) * f(v6));
             v7 = u(sin(6.283185307 * f(v7)));

@@ -1560,7 +1560,7 @@ void PfxProgram() {
                                 }
                                 vcc_lo = 0x3e7ffe10u;
                                 if (exec_lo != 0u) {
-                                    v8 = u(fma(f(v1), f(v3), f(vcc_lo)));
+                                    v8 = u(mad(f(v1), f(v3), f(vcc_lo)));
                                     v3 = u(frac(f(v2)));
                                     v8 = u(frac(f(v8)));
                                     v2 = 0x100u & v22;
@@ -3389,7 +3389,7 @@ void PfxProgram() {
                                                 }
                                                 s8 = 0x3e800000u;
                                                 if (exec_lo != 0u) {
-                                                    v0 = u(fma(f(v47), f(v0), f(s8)));
+                                                    v0 = u(mad(f(v47), f(v0), f(s8)));
                                                     v1 = u(f(0x3e22f983u) * f(v47));
                                                     v2 = u(frac(f(v0)));
                                                     v3 = u(f(v57) + f(v58));
@@ -3428,7 +3428,7 @@ void PfxProgram() {
                                                 }
                                                 s8 = 0x3e800000u;
                                                 if (exec_lo != 0u) {
-                                                    v0 = u(fma(f(v47), f(v0), f(s8)));
+                                                    v0 = u(mad(f(v47), f(v0), f(s8)));
                                                     v1 = u(f(0x3e22f983u) * f(v47));
                                                     v2 = u(frac(f(v0)));
                                                     v3 = u(f(v63) + f(v64));
@@ -3467,7 +3467,7 @@ void PfxProgram() {
                                                 }
                                                 s8 = 0x3e800000u;
                                                 if (exec_lo != 0u) {
-                                                    v0 = u(fma(f(v47), f(v0), f(s8)));
+                                                    v0 = u(mad(f(v47), f(v0), f(s8)));
                                                     v1 = u(f(0x3e22f983u) * f(v47));
                                                     v2 = u(frac(f(v0)));
                                                     v3 = u(f(v26) + f(v27));
@@ -3513,7 +3513,7 @@ void PfxProgram() {
                                                 }
                                                 vcc_lo = 0x3e800000u;
                                                 if (exec_lo != 0u) {
-                                                    v1 = u(fma(f(v47), f(v0), f(vcc_lo)));
+                                                    v1 = u(mad(f(v47), f(v0), f(vcc_lo)));
                                                     v0 = u(f(0x3e22f983u) * f(v47));
                                                     v2 = u(frac(f(v1)));
                                                     v3 = u(f(v10) + f(v11));
@@ -3566,7 +3566,7 @@ void PfxProgram() {
                                             }
                                             s6 = 0x3e800000u;
                                             if (exec_lo != 0u) {
-                                                v0 = u(fma(f(v47), f(v0), f(s6)));
+                                                v0 = u(mad(f(v47), f(v0), f(s6)));
                                                 v1 = u(f(0x3e22f983u) * f(v47));
                                                 v2 = u(frac(f(v0)));
                                                 v3 = u(f(v57) + f(v58));
@@ -3607,7 +3607,7 @@ void PfxProgram() {
                                             }
                                             s6 = 0x3e800000u;
                                             if (exec_lo != 0u) {
-                                                v0 = u(fma(f(v47), f(v0), f(s6)));
+                                                v0 = u(mad(f(v47), f(v0), f(s6)));
                                                 v1 = u(f(0x3e22f983u) * f(v47));
                                                 v2 = u(frac(f(v0)));
                                                 v3 = u(f(v63) + f(v64));
@@ -3645,7 +3645,7 @@ void PfxProgram() {
                                             }
                                             s6 = 0x3e800000u;
                                             if (exec_lo != 0u) {
-                                                v0 = u(fma(f(v47), f(v0), f(s6)));
+                                                v0 = u(mad(f(v47), f(v0), f(s6)));
                                                 v1 = u(f(0x3e22f983u) * f(v47));
                                                 v2 = u(frac(f(v0)));
                                                 v3 = u(f(v26) + f(v27));
@@ -3688,7 +3688,7 @@ void PfxProgram() {
                                             }
                                             vcc_lo = 0x3e800000u;
                                             if (exec_lo != 0u) {
-                                                v1 = u(fma(f(v47), f(v0), f(vcc_lo)));
+                                                v1 = u(mad(f(v47), f(v0), f(vcc_lo)));
                                                 v0 = u(f(0x3e22f983u) * f(v47));
                                                 v2 = u(frac(f(v1)));
                                                 v3 = u(f(v10) + f(v11));
@@ -3741,7 +3741,7 @@ void PfxProgram() {
                                         }
                                         s2 = 0x3e800000u;
                                         if (exec_lo != 0u) {
-                                            v1 = u(fma(f(v47), f(v0), f(s2)));
+                                            v1 = u(mad(f(v47), f(v0), f(s2)));
                                             v0 = u(f(0x3e22f983u) * f(v47));
                                             v2 = u(frac(f(v1)));
                                             v3 = u(f(v57) + f(v58));
@@ -3782,7 +3782,7 @@ void PfxProgram() {
                                         }
                                         s2 = 0x3e800000u;
                                         if (exec_lo != 0u) {
-                                            v1 = u(fma(f(v47), f(v0), f(s2)));
+                                            v1 = u(mad(f(v47), f(v0), f(s2)));
                                             v0 = u(f(0x3e22f983u) * f(v47));
                                             v2 = u(frac(f(v1)));
                                             v3 = u(f(v63) + f(v64));
@@ -3820,7 +3820,7 @@ void PfxProgram() {
                                         }
                                         s2 = 0x3e800000u;
                                         if (exec_lo != 0u) {
-                                            v0 = u(fma(f(v47), f(v0), f(s2)));
+                                            v0 = u(mad(f(v47), f(v0), f(s2)));
                                             v1 = u(f(0x3e22f983u) * f(v47));
                                             v2 = u(frac(f(v0)));
                                             v3 = u(f(v26) + f(v27));
@@ -3862,7 +3862,7 @@ void PfxProgram() {
                                         }
                                         vcc_lo = 0x3e800000u;
                                         if (exec_lo != 0u) {
-                                            v1 = u(fma(f(v47), f(v0), f(vcc_lo)));
+                                            v1 = u(mad(f(v47), f(v0), f(vcc_lo)));
                                             v0 = u(f(0x3e22f983u) * f(v47));
                                             v2 = u(frac(f(v1)));
                                             v3 = u(f(v10) + f(v11));
@@ -3916,7 +3916,7 @@ void PfxProgram() {
                                     }
                                     s0 = 0x3e800000u;
                                     if (exec_lo != 0u) {
-                                        v1 = u(fma(f(v47), f(v0), f(s0)));
+                                        v1 = u(mad(f(v47), f(v0), f(s0)));
                                         v0 = u(f(0x3e22f983u) * f(v47));
                                         v2 = u(frac(f(v1)));
                                         v3 = u(f(v57) + f(v58));
@@ -3958,7 +3958,7 @@ void PfxProgram() {
                                     }
                                     s0 = 0x3e800000u;
                                     if (exec_lo != 0u) {
-                                        v1 = u(fma(f(v47), f(v0), f(s0)));
+                                        v1 = u(mad(f(v47), f(v0), f(s0)));
                                         v0 = u(f(0x3e22f983u) * f(v47));
                                         v2 = u(frac(f(v1)));
                                         v3 = u(f(v63) + f(v64));
@@ -3996,7 +3996,7 @@ void PfxProgram() {
                                     }
                                     s0 = 0x3e800000u;
                                     if (exec_lo != 0u) {
-                                        v0 = u(fma(f(v47), f(v0), f(s0)));
+                                        v0 = u(mad(f(v47), f(v0), f(s0)));
                                         v1 = u(f(0x3e22f983u) * f(v47));
                                         v2 = u(frac(f(v0)));
                                         v3 = u(f(v26) + f(v27));
@@ -4036,7 +4036,7 @@ void PfxProgram() {
                                     }
                                     vcc_lo = 0x3e800000u;
                                     if (exec_lo != 0u) {
-                                        v1 = u(fma(f(v47), f(v0), f(vcc_lo)));
+                                        v1 = u(mad(f(v47), f(v0), f(vcc_lo)));
                                         v0 = u(f(0x3e22f983u) * f(v47));
                                         v2 = u(frac(f(v1)));
                                         v3 = u(f(v10) + f(v11));

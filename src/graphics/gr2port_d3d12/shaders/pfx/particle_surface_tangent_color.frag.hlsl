@@ -515,13 +515,13 @@ void PfxProgram() {
                     v6 = u(f(v7) * f(v6));
                     v20 = u(1.0 - f(v21));
                     v12 = u(attr2.y);
-                    v18 = u(fma(-f(v21), 2.0, 2.0));
+                    v18 = u(mad(-f(v21), 2.0, 2.0));
                     v14 = u(1.0 - f(v15));
-                    v13 = u(fma(-f(v15), 2.0, 2.0));
+                    v13 = u(mad(-f(v15), 2.0, 2.0));
                     v10 = u(attr2.z);
                     v11 = u(attr4.y);
                     v1 = u(1.0 - f(v11));
-                    v0 = u(fma(-f(v11), 2.0, 2.0));
+                    v0 = u(mad(-f(v11), 2.0, 2.0));
                     v9 = packHalf2x16(float2(f(v5), f(v6)));
                     v5 = u(f(s16) * f(v25));
                     v2 = u(f(s12) * f(v2) + -f(v5));
