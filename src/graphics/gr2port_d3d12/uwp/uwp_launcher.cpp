@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <thread>
 #include <optional>
 #include <string>
 #include <utility>
@@ -678,9 +679,76 @@ bool ConsoleSession() {
                                 launch = *game;
                                 RenderBannerFrame(
                                     io, fonts, "Launching Gravity Rush 2...",
-                                    "Allocating D3D12 scene arenas, pipelines, and loading "
-                                    "eboot.bin...");
+                                    "Allocating the D3D12 scene arenas, then creating the "
+                                    "pipelines.");
                                 PumpConsoleEvents();
+
+                                // The scene is attached here, not after this loop, for two
+                                // reasons. The pipelines take about a minute on the Series S,
+                                // and this thread is the one that presents -- so the work goes
+                                // to a worker and this loop keeps presenting a progress frame
+                                // while it runs. And it has to happen inside this block either
+                                // way, because the ImGui context and fonts the banner needs
+                                // live here and are gone once the block is left.
+                                if (!Renderer::BeginSceneAttachment()) {
+                                    status = "The D3D12 scene could not be initialized.";
+                                    Blackbox::Milestone(
+                                        "scene storage attachment failed before guest startup");
+                                    break;
+                                }
+                                bool reported = false;
+                                bool failed = false;
+                                while (SessionRunning()) {
+                                    int created = 0, total = 0;
+                                    const auto state =
+                                        Renderer::SceneAttachmentProgress(&created, &total);
+                                    if (state != Renderer::SceneAttachmentState::Working &&
+                                        state != Renderer::SceneAttachmentState::Ready) {
+                                        failed = state == Renderer::SceneAttachmentState::Failed;
+                                        break;
+                                    }
+                                    char progress[192];
+                                    if (total > 0) {
+                                        std::snprintf(
+                                            progress, sizeof(progress),
+                                            "Preparing shaders (%d/%d). The launcher stays "
+                                            "responsive while the D3D12 pipelines are created.",
+                                            created < total ? created : total, total);
+                                    } else {
+                                        std::snprintf(progress, sizeof(progress),
+                                                      "Preparing shaders (%d). The launcher stays "
+                                                      "responsive while the D3D12 pipelines are "
+                                                      "created.",
+                                                      created);
+                                    }
+                                    RenderBannerFrame(io, fonts, "Preparing Gravity Rush 2...",
+                                                      progress);
+                                    if (!reported) {
+                                        reported = true;
+                                        Blackbox::Milestone(
+                                            "launcher presenting the shader-preparation banner "
+                                            "while pipelines are created on a worker");
+                                    }
+                                    // What keeps the compositor fed and CoreWindow alive. The
+                                    // sleep is a frame's worth, so this loop presents at the
+                                    // display rate instead of spinning the ASTA thread.
+                                    if (!PumpConsoleEvents()) {
+                                        break;
+                                    }
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                                }
+                                if (failed || !Renderer::FinishSceneAttachment()) {
+                                    status = "The D3D12 scene could not be initialized.";
+                                    Blackbox::Milestone(
+                                        "D3D12 scene initialization failed before guest startup");
+                                    launch.reset();
+                                    RenderBannerFrame(io, fonts, "Launch failed",
+                                                      status.c_str());
+                                    PumpConsoleEvents();
+                                    break;
+                                }
+                                Blackbox::Milestone(
+                                    "D3D12 scene initialized while the launcher stayed live");
                                 launching = true;
                             } else {
                                 status = "Another instance holds the user folder.";
@@ -764,7 +832,9 @@ bool ConsoleSession() {
     }
     ImGuiRelay::ResetSnapshots();
     if (launch && SessionRunning()) {
-        if (!Renderer::EnsureSceneAttached()) {
+        // The scene was attached inside the launch handler, while the launcher was
+        // still presenting; this only confirms it.
+        if (!Renderer::FinishSceneAttachment()) {
             Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
             return false;
         }

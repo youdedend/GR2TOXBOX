@@ -1180,7 +1180,12 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
         # The placement rule behind the Series S SplitRegion crash: a mapping has
         # to fit inside one host reservation, and the search steps over a
         # reservation boundary instead of returning a range that crosses it.
+        # -I"$DEPS_ROOT/ext-boost": the test reads the real
+        # boost::icl::separate_interval_set as well as Core::CollectUsableSpans,
+        # because the point of the regression is the difference between that
+        # container's size() and its iterative_size().
         if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                -I"$DEPS_ROOT/ext-boost" \
                 src/tests/reserved_span_test.cpp \
                 -o "$OUT/reserved-span-$mode" 2>"$OUT/err" && \
                 ASAN_OPTIONS=detect_leaks=1 "$OUT/reserved-span-$mode"; then

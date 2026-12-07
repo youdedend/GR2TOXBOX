@@ -378,6 +378,7 @@ void Pso(std::uint64_t value) noexcept { pso.store(value, std::memory_order_rela
 void PsoCreated(std::uint64_t hash) noexcept {
     pso_count.fetch_add(1, std::memory_order_relaxed); Pso(hash);
 }
+std::uint64_t PsoCount() noexcept { return pso_count.load(std::memory_order_relaxed); }
 std::shared_ptr<spdlog::sinks::sink> MakeSink() { Initialize(); return std::make_shared<Sink>(); }
 } // namespace Gr2Port::Blackbox
 void BlackboxRecordDeviceRemoved(ID3D12Device* device) noexcept {

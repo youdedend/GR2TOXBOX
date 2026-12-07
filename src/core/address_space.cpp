@@ -247,14 +247,28 @@ struct AddressSpace::Impl {
                 VAddr addr = FloorToGranularity(
                     Common::AlignUp(reinterpret_cast<VAddr>(info.BaseAddress), alignment));
 #if defined(GR2_XBOX_UWP)
-                // Never let a reserved range reach EarlyGuestBase: that span is a
-                // separate reservation, and two reservations that touch would
-                // hand the VMA map a single free area crossing the boundary. The
-                // floor keeps this range's own start inside what VirtualQuery
-                // reported as free.
-                if (early && addr < Core::Xbox::EarlyGuestBase &&
-                    addr + size >= Core::Xbox::EarlyGuestBase) {
-                    size = Core::Xbox::EarlyGuestBase - addr;
+                // Keep a whole granularity between this range and
+                // EarlyGuestBase -- do not merely stop at it.
+                //
+                // EarlyGuestBase is reserved separately, before WinRT, SDL and
+                // D3D12 start, and the guest arena is adopted in place. If the
+                // queried range below it ends exactly at EarlyGuestBase the two
+                // reservations touch, Windows merges their free extents, and the
+                // range this loop reports then runs from the bottom of the low
+                // area straight through the arena to the top of the user area. A
+                // guest mapping placed in that range is free in the VMA map and
+                // still cannot be committed, because a commit cannot cross from
+                // one reservation into another. That is the shape that produced
+                // `Cannot fit region into one placeholder`.
+                //
+                // Ending one granularity early keeps the two reservations
+                // disjoint whatever VirtualQuery reported, so the span list has a
+                // boundary exactly where the commit limit is.
+                if (early && addr < Core::Xbox::EarlyGuestBase) {
+                    const VAddr guard = Core::Xbox::EarlyGuestBase - REGION_GRANULARITY;
+                    if (addr + size > guard) {
+                        size = guard > addr ? guard - addr : 0;
+                    }
                 }
                 if (size <= 0x1000000) {
                     continue;
@@ -1166,10 +1180,33 @@ struct AddressSpace::Impl {
     }
 #endif
 
-    boost::icl::interval_set<VAddr> GetUsableRegions() {
-        boost::icl::interval_set<VAddr> reserved_regions;
-        for (auto region : regions) {
-            reserved_regions.insert({region.second.base, region.second.base + region.second.size});
+    /// The address ranges a guest mapping may be placed in.
+    ///
+    /// One interval per host reservation, and a `separate_interval_set` so that
+    /// two reservations which touch stay two intervals. `interval_set` merges
+    /// them, which destroys the one fact `SearchFree` needs: a commit cannot
+    /// cross from one reservation into the next, however free the address space
+    /// looks on both sides of the boundary.
+    ///
+    /// The container type is the answer to two separate problems, so it is worth
+    /// naming both. The merge above is the correctness one. The other is size:
+    /// `interval_set::size()` is the set's *cardinality* -- 3,200 MiB of
+    /// reservations made it ~1.0e12 -- so any caller that counted with it asked
+    /// for terabytes. `iterative_size()` is the interval count, which is what a
+    /// count of ranges must use, and it is what `CollectUsableSpans()` takes.
+    boost::icl::separate_interval_set<VAddr> GetUsableRegions() {
+        // Closed intervals: the set is a set of addresses, so a reservation of
+        // [base, base + size) is [base, base + size - 1]. Building it half-open
+        // would leave the last address of every reservation out of the union,
+        // and one address is enough for a later insertion to bridge two
+        // reservations.
+        boost::icl::separate_interval_set<VAddr> reserved_regions;
+        for (const auto& [base, region] : regions) {
+            if (region.size == 0) {
+                continue;
+            }
+            reserved_regions.insert(
+                boost::icl::interval<VAddr>::closed(base, base + region.size - 1));
         }
         return reserved_regions;
     }
@@ -1608,20 +1645,23 @@ bool AddressSpace::IsSingleRegion(VAddr virtual_addr, u64 size) {
 #endif
 }
 
-boost::icl::interval_set<VAddr> AddressSpace::GetUsableRegions() {
+boost::icl::separate_interval_set<VAddr> AddressSpace::GetUsableRegions() {
 #ifdef _WIN32
     // On Windows, we need to obtain the accessible intervals from the implementation's regions.
     return impl->GetUsableRegions();
 #else
     // On Linux and Mac, the memory space is fully represented by the three major regions
-    boost::icl::interval_set<VAddr> reserved_regions;
-    VAddr system_managed_addr = reinterpret_cast<VAddr>(system_managed_base);
-    VAddr system_reserved_addr = reinterpret_cast<VAddr>(system_reserved_base);
-    VAddr user_addr = reinterpret_cast<VAddr>(user_base);
+    boost::icl::separate_interval_set<VAddr> reserved_regions;
+    const VAddr system_managed_addr = reinterpret_cast<VAddr>(system_managed_base);
+    const VAddr system_reserved_addr = reinterpret_cast<VAddr>(system_reserved_base);
+    const VAddr user_addr = reinterpret_cast<VAddr>(user_base);
 
-    reserved_regions.insert({system_managed_addr, system_managed_addr + system_managed_size});
-    reserved_regions.insert({system_reserved_addr, system_reserved_addr + system_reserved_size});
-    reserved_regions.insert({user_addr, user_addr + user_size});
+    reserved_regions.insert(boost::icl::interval<VAddr>::closed(
+        system_managed_addr, system_managed_addr + system_managed_size - 1));
+    reserved_regions.insert(boost::icl::interval<VAddr>::closed(
+        system_reserved_addr, system_reserved_addr + system_reserved_size - 1));
+    reserved_regions.insert(boost::icl::interval<VAddr>::closed(
+        user_addr, user_addr + user_size - 1));
     return reserved_regions;
 #endif
 }

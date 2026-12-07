@@ -84,9 +84,27 @@ struct Surface {
     bool guest_geometry_pending=false;
     bool guest_geometry_presented=false;
     bool attached = false;
+    // Scene-attachment progress, read by the launcher while a worker thread runs
+    // AttachSceneStorage + AttachSceneRenderers. Written only by that worker.
+    static constexpr int kAttachIdle = 0;
+    static constexpr int kAttachRunning = 1;
+    static constexpr int kAttachComplete = 2;
+    static constexpr int kAttachFailed = 3;
+    std::atomic<int> attach_state{kAttachIdle};
+    bool storage_ready = false;
+    u8* scene_ring_cpu = nullptr;
+    u64 scene_ring_address = 0;
     u64 seen = 0;
     u64 captured_packets = 0;
-    bool AttachScene() {
+    /// The arenas, the residency context and the scene ring: everything the
+    /// renderers are constructed against, and none of the pipeline creation.
+    ///
+    /// Split out of AttachScene() so that the expensive part -- the pipelines --
+    /// can be created from a worker thread while this thread keeps presenting.
+    /// These allocations are cheap and touch no pipeline state; the ring is
+    /// attached last, because attaching it is what lets the game's draw thread
+    /// start writing.
+    bool AttachSceneStorage() {
         const D3D12::ArenaDesc descriptions[]{
             {D3D12::ArenaKind::Geometry,256_MB,false,false},
             {D3D12::ArenaKind::Scratch,32_MB,true,false},
@@ -99,14 +117,38 @@ struct Surface {
         const auto storage=arenas.Allocate(D3D12::ArenaKind::Scene,SceneRing::Slots*SceneRing::SlotBytes());
         if (!storage.cpu || storage.size != SceneRing::Slots*SceneRing::SlotBytes()) return false;
         residency={&device,&allocator,&arenas,&heap,&root,&pipelines,0};
+        // Serialized scene addresses are offset-low / arena-high, not GPU VAs.
+        scene_ring_address=(u64(storage.ref.arena) << 32) | storage.ref.offset;
+        scene_ring_cpu=storage.cpu;
+        storage_ready=true;
+        return true;
+    }
+
+    /// Starts every renderer, which is where the pipelines are created.
+    ///
+    /// This is the minute. It runs on a worker thread; `attach_state` is the only
+    /// thing the caller reads while it does.
+    bool AttachSceneRenderers() {
+        if (!storage_ready) return false;
         if(!Meshes::Start(residency)||!Gr2Port::Textures::Start(residency)||
            !ui.Start(residency,device.swapchain_format,GamePatches::AspectRatio())||
            !core.Start(residency)||!world.Start(core)||!look.Start(core))return false;
-        // Serialized scene addresses are offset-low / arena-high, not GPU VAs.
-        const u64 address = (u64(storage.ref.arena) << 32) | storage.ref.offset;
-        SceneRing::Attach(storage.cpu, address);
-        attached = true;
         return true;
+    }
+
+    /// Publishes the attached scene to the draw thread. Only valid once
+    /// AttachSceneRenderers() has succeeded and the caller has stopped
+    /// presenting, because attaching requires both sides to be quiescent.
+    void PublishAttachedScene() {
+        SceneRing::Attach(scene_ring_cpu, scene_ring_address);
+        attached = true;
+        // Release so the launcher's poll (and any later thread) sees the
+        // renderers fully initialized before `attached`.
+        attach_state.store(kAttachComplete, std::memory_order_release);
+    }
+
+    bool AttachScene() {
+        return AttachSceneStorage() && AttachSceneRenderers() && (PublishAttachedScene(), true);
     }
     D3D12::ComPtr<ID3D12DescriptorHeap> rtvs;
     std::array<D3D12::ComPtr<ID3D12Resource>,D3D12::FramesInFlight> buffers;
@@ -174,6 +216,131 @@ bool EnsureSceneAttached() {
     Blackbox::Milestone("scene arenas, residency heaps and 3D/UI/post PSOs ready");
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Attaching the scene without stopping the frame clock
+// ---------------------------------------------------------------------------
+//
+// On the Series S, `EnsureSceneAttached()` ran from 12.1 s to 74.9 s in one
+// launch (boot log, 6117c13). Its caller is the ApplicationView ASTA thread and
+// inside that span it is the only thread that pumps CoreWindow messages and
+// presents, so the launcher was not merely slow for a minute: nothing on screen
+// could change and no input reached the loop.
+//
+// Running the work on a worker thread is only half of it -- the launcher's own
+// loop has to keep calling Tick(), which is what presents the "Preparing
+// shaders" frame. So the two halves are separated. BeginSceneAttachment() does
+// the storage part on this thread (cheap, and it must be this thread because it
+// takes the surface lock the frame loop also takes) and hands the renderer start
+// -- every pipeline -- to a worker. The caller polls SceneAttachmentProgress()
+// from its loop and presents between polls. FinishSceneAttachment() publishes the
+// ring from this thread once the worker is done.
+//
+// The worker never calls Tick() and the frame loop never waits on the worker
+// except in Finish, so no lock is held across the long part.
+
+namespace {
+std::jthread attach_worker;
+}
+
+bool BeginSceneAttachment() {
+    std::unique_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        return false;
+    }
+    if (surface->attached) {
+        return true;
+    }
+    if (attach_worker.joinable()) {
+        // Already in flight.
+        return true;
+    }
+    if (!surface->AttachSceneStorage()) {
+        lock.unlock();
+        Blackbox::Milestone("scene storage attachment failed");
+        return false;
+    }
+    surface->attach_state.store(Surface::kAttachRunning, std::memory_order_release);
+    auto* s = surface.get();
+    char note[96];
+    std::snprintf(note, sizeof(note), "scene storage attached; preparing shaders on a worker");
+    Blackbox::Milestone(note);
+    lock.unlock();
+    // No lock held here, deliberately: AttachSceneRenderers() only touches the
+    // surface's own renderers and the pipeline cache, and holding surface_mutex
+    // across a minute of PSO creation is exactly the freeze this replaces.
+    attach_worker = std::jthread([s](std::stop_token) {
+        const bool ok = s->AttachSceneRenderers();
+        s->attach_state.store(ok ? Surface::kAttachComplete : Surface::kAttachFailed,
+                              std::memory_order_release);
+        Blackbox::Milestone(ok ? "scene renderers ready (all pipelines created)"
+                               : "scene renderer start failed while creating pipelines");
+    });
+    return true;
+}
+
+SceneAttachmentState SceneAttachmentProgress(int* created, int* total) {
+    const std::scoped_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        return SceneAttachmentState::Failed;
+    }
+    if (surface->attached) {
+        return SceneAttachmentState::Complete;
+    }
+    if (created != nullptr) {
+        // The atomic the pipeline path already bumps, not PipelineCache::Count():
+        // the worker is creating pipelines right now and that map is not safe to
+        // read size() from concurrently.
+        *created = static_cast<int>(Blackbox::PsoCount());
+    }
+    if (total != nullptr) {
+#if defined(GR2_COMPILED_SHADER_COUNT)
+        *total = GR2_COMPILED_SHADER_COUNT;
+#else
+        *total = 0;
+#endif
+    }
+    switch (surface->attach_state.load(std::memory_order_acquire)) {
+    case Surface::kAttachRunning:
+        return SceneAttachmentState::Working;
+    case Surface::kAttachComplete:
+        return SceneAttachmentState::Ready;
+    case Surface::kAttachFailed:
+        return SceneAttachmentState::Failed;
+    default:
+        return SceneAttachmentState::Idle;
+    }
+}
+
+bool FinishSceneAttachment() {
+    std::unique_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        return false;
+    }
+    if (surface->attached) {
+        return true;
+    }
+    lock.unlock();
+    if (attach_worker.joinable()) {
+        attach_worker.join();
+    }
+    lock.lock();
+    if (!surface || !surface->ready) {
+        return false;
+    }
+    if (surface->attach_state.load(std::memory_order_acquire) != Surface::kAttachComplete) {
+        surface->ready = false;
+        Blackbox::Milestone("scene arena/PSO attachment failed");
+        return false;
+    }
+    // The frame loop must not be inside Tick() when this runs: attaching the ring
+    // requires both sides quiescent, and PublishAttachedScene is called from the
+    // code path that has just stopped presenting.
+    surface->PublishAttachedScene();
+    Blackbox::Milestone("scene arenas, residency heaps and 3D/UI/post PSOs ready");
+    return true;
+}
+
 bool Tick() {
     const std::scoped_lock lock{surface_mutex};
     if(!surface||!surface->ready) return false;
@@ -293,6 +460,7 @@ bool Tick() {
 }
 void RequestResize() { resize_requested=true; }
 void Shutdown() {
+    if(attach_worker.joinable()) {attach_worker.request_stop();attach_worker.join();}
     if(worker.joinable()) {worker.request_stop();worker.join();}
     const std::scoped_lock lock{surface_mutex}; surface.reset();
     ImGuiRelay::ResetSnapshots();

@@ -129,8 +129,13 @@ public:
     /// committed as one mapping, so address searches must stay inside one.
     [[nodiscard]] bool IsSingleRegion(VAddr virtual_addr, u64 size);
 
-    // Returns an interval set containing all usable regions.
-    boost::icl::interval_set<VAddr> GetUsableRegions();
+    // Returns the usable regions, one interval per host reservation, in address
+    // order. A `separate_interval_set` and not an `interval_set`: two
+    // reservations that touch must stay two intervals, because a mapping may not
+    // cross between them. Callers that need a list use CollectUsableSpans(),
+    // which counts intervals with iterative_size() rather than with size() --
+    // size() is the set's cardinality, not its interval count.
+    boost::icl::separate_interval_set<VAddr> GetUsableRegions();
 
 private:
     struct Impl;

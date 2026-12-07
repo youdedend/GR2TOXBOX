@@ -26,12 +26,12 @@ MemoryManager::MemoryManager() {
     LOG_INFO(Kernel_Vmm, "Virtual memory space initialized with regions:");
 
     // Construct vma_map using the regions reserved by the address space
-    auto regions = impl.GetUsableRegions();
+    const ReservedSpanList regions = CollectUsableSpans(impl.GetUsableRegions());
     u64 total_usable_space = 0;
-    for (auto region : regions) {
-        vma_map.emplace(region.lower(),
-                        VirtualMemoryArea{region.lower(), region.upper() - region.lower()});
-        LOG_INFO(Kernel_Vmm, "{:#x} - {:#x}", region.lower(), region.upper());
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+        const ReservedSpan& region = regions.spans[i];
+        vma_map.emplace(region.lower, VirtualMemoryArea{region.lower, region.upper - region.lower});
+        LOG_INFO(Kernel_Vmm, "{:#x} - {:#x}", region.lower, region.upper);
     }
     RefreshVmaBounds();
     backing_write_memo_ = EmulatorSettings.IsBackingWriteMemo();
@@ -1658,13 +1658,10 @@ bool MemoryManager::FitsOneReservedRegion(VAddr virtual_addr, u64 size) {
     if (size > UINT64_MAX - virtual_addr) {
         return false;
     }
-    const auto reserved = impl.GetUsableRegions();
-    for (const auto& interval : reserved) {
-        if (virtual_addr >= interval.lower() && virtual_addr + size <= interval.upper()) {
-            return true;
-        }
-    }
-    return false;
+    // One span per host reservation; see CollectUsableSpans() for why this is a
+    // fixed-size list rather than a vector sized from an interval count.
+    const ReservedSpanList spans = CollectUsableSpans(impl.GetUsableRegions());
+    return Core::RangeFitsOneSpan(virtual_addr, size, spans.data(), spans.size());
 }
 
 VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
@@ -1690,15 +1687,19 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
     // driven by the reservations themselves rather than by the free VMAs alone.
     // `GetUsableRegions()` is the same list the VMA map was seeded from, so an
     // address found here is free in the map; the VMA check below confirms it.
-    const auto reserved = impl.GetUsableRegions();
-    std::vector<Core::ReservedSpan> spans;
-    spans.reserve(reserved.size());
-    for (const auto& interval : reserved) {
-        if (interval.upper() < virtual_addr || interval.lower() >= max_search_address) {
-            continue;
-        }
-        spans.push_back(Core::ReservedSpan{interval.lower(), interval.upper()});
-    }
+    //
+    // The span list is a stack array, not a vector.
+    //
+    // It used to be `spans.reserve(reserved.size())` over a
+    // `boost::icl::interval_set`, and `interval_set::size()` is the set's
+    // *cardinality* -- the number of addresses it covers -- not its interval
+    // count. The guest user area alone is ~915 GiB, so that reserve() asked for
+    // roughly fourteen terabytes and threw std::bad_alloc out of the first
+    // module's constructor, before eboot.bin had been read at all. The interval
+    // count on this platform is three. A fixed array removes the allocation
+    // entirely, which is the only version of this that cannot go wrong again.
+    const ReservedSpanList spans =
+        CollectUsableSpans(impl.GetUsableRegions(), virtual_addr, max_search_address);
 
     while (true) {
         const u64 candidate =
@@ -1707,9 +1708,14 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
             break;
         }
 
-        const auto it = vma_map.find(candidate);
-        if (it != vma_map.end() && it->second.IsFree() &&
-            it->second.Contains(candidate, size)) {
+        // FindVMA, not vma_map.find(): the map is keyed by each VMA's base, and a
+        // candidate the span search produced is almost never exactly a base. An
+        // exact-key lookup therefore misses whenever the candidate sits inside the
+        // VMA that holds it, and the old code read that miss as "nothing here,
+        // step forward by the alignment" -- walking the whole reservation one
+        // alignment step at a time.
+        auto it = FindVMA(candidate);
+        if (it != vma_map.end() && it->second.IsFree() && it->second.Contains(candidate, size)) {
             return candidate;
         }
 

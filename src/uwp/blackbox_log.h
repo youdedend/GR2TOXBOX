@@ -25,6 +25,9 @@ void Frame(std::uint64_t frame) noexcept;
 void Pass(std::uint32_t pass) noexcept;
 void Pso(std::uint64_t hash) noexcept;
 void PsoCreated(std::uint64_t hash) noexcept;
+// How many pipeline states have been created this run. Atomic and lock-free, so
+// it can be read from the frame loop while a worker thread creates them.
+std::uint64_t PsoCount() noexcept;
 std::shared_ptr<spdlog::sinks::sink> MakeSink();
 }
 // Safe on the ordinary error path, not called from the exception handler.

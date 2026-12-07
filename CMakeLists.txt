@@ -1722,6 +1722,13 @@ add_executable(xbox_reserved_span_selftest
 target_include_directories(xbox_reserved_span_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+# The test reads boost::icl::separate_interval_set directly, because the
+# regression it guards is that container's `size()` being a cardinality (~1e12)
+# rather than an interval count (3). Boost headers are header-only here, so the
+# interface target gr2port links is all that is needed.
+if (TARGET Boost::headers)
+    target_link_libraries(xbox_reserved_span_selftest PRIVATE Boost::headers)
+endif()
 
 # The ELF header-table bounds check: the regression test for the Series S
 # std::bad_alloc that arrived before eboot.bin loaded. A header count from the

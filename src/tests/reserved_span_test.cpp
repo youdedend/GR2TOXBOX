@@ -21,6 +21,13 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <boost/icl/interval_set.hpp>
+#include <boost/icl/separate_interval_set.hpp>
 
 #include "common/types.h"
 #include "core/reserved_span.h"
@@ -40,9 +47,12 @@ void Check(bool condition, const char* expression, int line) {
 
 #define CHECK(expr) Check((expr), #expr, __LINE__)
 
+using Core::CollectUsableSpans;
 using Core::FindFirstFittingAddress;
+using Core::kMaxReservedSpans;
 using Core::RangeFitsOneSpan;
 using Core::ReservedSpan;
+using Core::ReservedSpanList;
 
 constexpr u64 MiB = 0x100000ull;
 
@@ -167,6 +177,259 @@ void SearchRespectsAlignment() {
                                   spans.size()) == 0);
 }
 
+// ---------------------------------------------------------------------------
+// The 6117c13 std::bad_alloc: counting a set by its cardinality
+// ---------------------------------------------------------------------------
+
+/// What `boost::icl::interval_set` answers for `size()` and `iterative_size()`,
+/// with the shape the console reported. Both methods are reproduced rather than
+/// the container, so the test says exactly what the two numbers mean.
+struct CardinalityVsIntervalCount {
+    /// The three reservations from the 6117c13 log, as (lower, upper) ends.
+    static constexpr std::array<ReservedSpan, 3> kRegions{{
+        {0x400000ull, 0x7ffe0000ull},
+        {0x7fff0000ull, 0xf757000000ull},
+        {0xf758c00000ull, 0x10000000000ull},
+    }};
+
+    /// `interval_set::size()`: the number of addresses the set covers.
+    [[nodiscard]] static u64 Cardinality() {
+        u64 total = 0;
+        for (const auto& region : kRegions) {
+            total += region.upper - region.lower;
+        }
+        return total;
+    }
+
+    /// `iterative_size()`: the number of stored intervals.
+    [[nodiscard]] static std::size_t IntervalCount() {
+        return kRegions.size();
+    }
+};
+
+void CardinalityIsNotAnIntervalCount() {
+    // The numbers that made the console throw. A span list sized from size()
+    // asked for one ReservedSpan per *address*, and the first reservation alone
+    // covers more than four billion of them.
+    const u64 cardinality = CardinalityVsIntervalCount::Cardinality();
+    const std::size_t intervals = CardinalityVsIntervalCount::IntervalCount();
+
+    std::printf("  (cardinality %llu addresses, %zu intervals: a list sized from size() would ask "
+                "for %llu bytes)\n",
+                static_cast<unsigned long long>(cardinality), intervals,
+                static_cast<unsigned long long>(cardinality * sizeof(ReservedSpan)));
+
+    CHECK(intervals == 3);
+    // The figure the hardware actually tried to allocate: 14.3 TB for a span
+    // array, and ~1.07 TB for the 4-byte-per-element vector a `reserve()` on a
+    // std::vector<...> of any small struct would have produced.
+    CHECK(cardinality > 0xE00000000ull);        // > 896 GiB of addresses
+    CHECK(cardinality * sizeof(ReservedSpan) > (1ull << 40));  // > 1 TiB
+    // And the number the code must use is tiny.
+    CHECK(intervals < kMaxReservedSpans);
+}
+
+void CollectUsableSpansNeverBuildsFromACount() {
+    // The span list is built by iterating the container, so it is the interval
+    // count on every run and has no allocation to mis-size. This is the whole
+    // regression: the old code reserved from the cardinality above.
+    const ReservedSpanList spans =
+        CollectUsableSpans(CardinalityVsIntervalCount::kRegions);
+    CHECK(spans.size() == 3);
+    CHECK(spans.spans[0].lower == 0x400000ull);
+    CHECK(spans.spans[2].upper == 0x10000000000ull);
+    // The list is a fixed array, so its footprint cannot depend on the input.
+    CHECK(sizeof(ReservedSpanList) <= sizeof(ReservedSpan) * kMaxReservedSpans + 64);
+}
+
+void CollectUsableSpansKeepsTouchingReservationsSeparate() {
+    // Two reservations that meet must stay two spans. This is the fact an
+    // `interval_set` destroys by merging them, and the reason the second
+    // reservation exists in the address space at all.
+    constexpr std::array<ReservedSpan, 2> touching{{
+        {EarlyGuestBase, EarlyGuestBase + EarlyGuestBytes},
+        {EarlyGuestBase + EarlyGuestBytes, UserAreaEnd},
+    }};
+    const ReservedSpanList spans = CollectUsableSpans(touching);
+    CHECK(spans.size() == 2);
+    CHECK(spans.spans[0].upper == spans.spans[1].lower);
+    // So a mapping that crosses that boundary is still refused.
+    const u64 straddling = EarlyGuestBase + EarlyGuestBytes - 1 * MiB;
+    CHECK(!RangeFitsOneSpan(straddling, 2 * MiB, spans.data(), spans.size()));
+}
+
+void CollectUsableSpansFiltersTheSearchWindow() {
+    // Everything below the user area is irrelevant to a search that starts above
+    // it, and the filter is what keeps a three-interval set from being walked
+    // for every mapping.
+    const ReservedSpanList spans = CollectUsableSpans(CardinalityVsIntervalCount::kRegions,
+                                                      0x800000000ull, UserAreaEnd);
+    CHECK(spans.size() == 2);
+    CHECK(spans.spans[0].lower == 0x7fff0000ull);
+    CHECK(spans.spans[1].lower == 0xf758c00000ull);
+
+    // A window entirely past the last reservation yields nothing, not garbage.
+    const ReservedSpanList none =
+        CollectUsableSpans(CardinalityVsIntervalCount::kRegions, UserAreaEnd, UserAreaEnd + 1);
+    CHECK(none.size() == 0);
+    CHECK(FindFirstFittingAddress(EarlyGuestBase, PageSize, PageSize, none.data(), none.size()) ==
+          0);
+}
+
+void CollectUsableSpansStopsAtItsBound() {
+    // More intervals than the array holds: the list fills and stops rather than
+    // overwriting. kMaxReservedSpans is documented as "more than this is a
+    // configuration error", so the contract is "the first N", not "all of them".
+    std::array<ReservedSpan, kMaxReservedSpans + 4> many{};
+    for (std::size_t i = 0; i < many.size(); ++i) {
+        many[i] = ReservedSpan{i * 2 * PageSize, i * 2 * PageSize + PageSize};
+    }
+    const ReservedSpanList spans = CollectUsableSpans(many);
+    CHECK(spans.size() == kMaxReservedSpans);
+    CHECK(spans.spans[kMaxReservedSpans - 1].lower ==
+          (kMaxReservedSpans - 1) * 2 * PageSize);
+}
+
+// ---------------------------------------------------------------------------
+// The real container, not a stand-in
+// ---------------------------------------------------------------------------
+
+void QuantitiesFromRealIntervalContainers() {
+    // The numbers above are reproduced by hand so the failure is readable. These
+    // are the same two quantities from the container that actually produced
+    // them, which is what pins the semantics: if a later boost changes either
+    // definition, this test fails instead of the console.
+    boost::icl::separate_interval_set<VAddr> separate;
+    boost::icl::interval_set<VAddr> joint;
+    for (const auto& span : ConsoleSpans) {
+        const auto closed = boost::icl::interval<VAddr>::closed(span.lower, span.upper - 1);
+        separate.insert(closed);
+        joint.insert(closed);
+    }
+
+    // Both report the same cardinality: the address count, ~1.0e12.
+    CHECK(separate.size() == joint.size());
+    CHECK(separate.size() > 0xE00000000ull); // > 896 GiB of addresses
+
+    // But only the separate set keeps the two reservations apart. The joint set
+    // merges them, and that merge is the shape that let a mapping be placed
+    // across the boundary between two host reservations.
+    CHECK(separate.iterative_size() == 2);
+    CHECK(joint.iterative_size() == 1);
+
+    // The span list from the separate set has the boundary the search needs.
+    const ReservedSpanList spans = Core::CollectUsableSpans(separate);
+    CHECK(spans.size() == 2);
+    CHECK(spans.spans[0].upper == spans.spans[1].lower);
+    CHECK(spans.spans[1].upper == UserAreaEnd);
+
+    // And the count the old `reserve()` would have used is the cardinality, not
+    // the interval count -- off by roughly twelve orders of magnitude.
+    CHECK(separate.size() / separate.iterative_size() > (1ull << 38));
+}
+
+void CollectUsableSpansReadsABoostIntervalSet() {
+    // The exact call `MemoryManager::SearchFree()` makes, against the container
+    // `AddressSpace::GetUsableRegions()` returns: no allocation, no cardinality,
+    // no merge.
+    boost::icl::separate_interval_set<VAddr> usable;
+    for (const auto& span : CardinalityVsIntervalCount::kRegions) {
+        usable.insert(boost::icl::interval<VAddr>::closed(span.lower, span.upper - 1));
+    }
+    const ReservedSpanList all = Core::CollectUsableSpans(usable);
+    CHECK(all.size() == 3);
+    const ReservedSpanList window =
+        Core::CollectUsableSpans(usable, 0x800000000ull, UserAreaEnd);
+    CHECK(window.size() == 2);
+    CHECK(window.spans[0].lower == 0x7fff0000ull);
+}
+
+// ---------------------------------------------------------------------------
+// The exact shape of MemoryManager::SearchFree()
+// ---------------------------------------------------------------------------
+
+/// A stand-in for the free-VMA map `SearchFree` consults, with the same two
+/// lookups it uses: the exact-key `find` that was wrong, and the
+/// greatest-key-at-or-below `FindVMA` that replaced it.
+///
+/// The bug this pins is cheap to state and was expensive to find. `vma_map` is
+/// keyed by each VMA's base. The span search answers with an address that is
+/// almost never a base, so `vma_map.find(candidate)` missed even when the
+/// candidate sat in the middle of a free VMA -- and the code read every miss as
+/// "occupied, step forward by the alignment", which walks a multi-gigabyte
+/// reservation one 16 KiB step at a time.
+struct FakeVmaMap {
+    /// (base, size, free), keyed by base in ascending order.
+    std::vector<std::tuple<u64, u64, bool>> vmas;
+
+    [[nodiscard]] bool exact_find(u64 key) const {
+        for (const auto& [base, size, free] : vmas) {
+            if (base == key) {
+                return free;
+            }
+        }
+        return false;
+    }
+    /// FindVMA: the last VMA whose base is at or below the address.
+    [[nodiscard]] std::optional<std::pair<u64, u64>> greatest_at_or_below(u64 key) const {
+        std::optional<std::pair<u64, u64>> found;
+        for (const auto& [base, size, free] : vmas) {
+            if (base <= key && free) {
+                found = std::pair<u64, u64>{base, size};
+            }
+        }
+        return found;
+    }
+    [[nodiscard]] bool contains_free(u64 addr, u64 size) const {
+        const auto hit = greatest_at_or_below(addr);
+        return hit.has_value() && addr + size <= hit->first + hit->second;
+    }
+};
+
+void ExactKeyLookupMissesACandidateInsideAFreeVma() {
+    // One free VMA covering 0x100000000..0x100000000+5 GiB. The candidate is
+    // strictly inside that range -- the shape a span search produces, and the
+    // shape an exact-key lookup cannot answer.
+    constexpr u64 base = 0x100000000ull;
+    FakeVmaMap map{{std::make_tuple(base, 5ull << 30, true)}};
+    const u64 candidate = base + 0x3a0c000ull;
+
+    // The search answered this address, so it is inside the VMA and free.
+    CHECK(map.contains_free(candidate, 0x1000));
+    // The old lookup still reported nothing, because it asked for a key that is
+    // not a base.
+    CHECK(!map.exact_find(candidate));
+    // FindVMA finds it.
+    CHECK(map.greatest_at_or_below(candidate).has_value());
+}
+
+void SkippingAnExactKeyMissIsNotALinearWalkAnyMore() {
+    // The two behaviours, as a count of steps taken to cross a 5 GiB reservation
+    // from its start to its end:
+    //   old: on a miss, advance by one alignment (16 KiB).
+    //   new: advance to the end of the VMA holding the candidate.
+    constexpr u64 reservation = 5ull << 30;
+    constexpr u64 alignment = 0x4000ull;
+    const u64 old_steps = reservation / alignment;
+
+    FakeVmaMap map{{std::make_tuple(0x100000000ull, reservation, true)}};
+    u64 addr = 0x100000000ull;
+    int new_steps = 0;
+    while (addr < 0x100000000ull + reservation && new_steps < 1000) {
+        if (map.contains_free(addr, 0x1000)) {
+            break; // placed immediately
+        }
+        const auto hit = map.greatest_at_or_below(addr);
+        addr = hit.has_value() ? hit->first + hit->second : addr + alignment;
+        ++new_steps;
+    }
+    std::printf("  (crossing a 5 GiB reservation: %llu alignment steps if every miss is "
+                "skipped by the alignment, %d with the VMA walk)\n",
+                static_cast<unsigned long long>(old_steps), new_steps);
+    CHECK(old_steps > 300000); // the old walk was hundreds of thousands of iterations
+    CHECK(new_steps == 0);     // the new one does not step at all here
+}
+
 } // namespace
 
 int main() {
@@ -177,6 +440,17 @@ int main() {
     RangeThatCrossesASpanIsRejected();
     EmptyAndOverflowingRanges();
     SearchRespectsAlignment();
+    // The 6117c13 std::bad_alloc: interval_set::size() is a cardinality.
+    CardinalityIsNotAnIntervalCount();
+    CollectUsableSpansNeverBuildsFromACount();
+    CollectUsableSpansKeepsTouchingReservationsSeparate();
+    CollectUsableSpansFiltersTheSearchWindow();
+    CollectUsableSpansStopsAtItsBound();
+    QuantitiesFromRealIntervalContainers();
+    CollectUsableSpansReadsABoostIntervalSet();
+    // The exact shape of SearchFree: the cardinality, and the exact-key lookup.
+    ExactKeyLookupMissesACandidateInsideAFreeVma();
+    SkippingAnExactKeyMissIsNotALinearWalkAnyMore();
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

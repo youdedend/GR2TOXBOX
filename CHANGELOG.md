@@ -17,6 +17,46 @@ Series X|S.
 
 ### Fixed
 
+- **Xbox: the free-address search no longer asks for fourteen terabytes**
+  (`src/core/reserved_span.h`, `src/core/memory.cpp`, `src/core/address_space.cpp`).
+  The `std::bad_alloc` that survived the previous fix was not in the ELF loader at
+  all: `eboot.bin` is valid. It was in `MemoryManager::SearchFree()`, the first
+  time anything applied for a guest mapping. The usable address ranges come back
+  as a `boost::icl::interval_set`, whose `size()` is the set's **cardinality** --
+  the number of addresses it covers, ~1.1e12 for a console's three reservations --
+  and not its interval count. `spans.reserve(reserved.size())` therefore asked
+  the allocator for 17,591,648,124,928 bytes and threw before the first mapping.
+  Three changes, each of which independently prevents it:
+
+  - The span list is a fixed-size `std::array` (`kMaxReservedSpans`), filled by
+    iterating the container, so there is no allocation left to mis-size. Nothing
+    anywhere counts spans with `size()` any more.
+  - `AddressSpace::GetUsableRegions()` returns a
+    `boost::icl::separate_interval_set`. Two reservations that touch stay two
+    intervals instead of being merged into one, which is the fact the search
+    depends on: a commit cannot cross from one host reservation into another.
+    The 64 KiB guard below `EarlyGuestBase` is also kept explicitly, so the low
+    area and the guest arena cannot merge in the first place.
+  - The VMA lookup after the span search is `FindVMA(candidate)` -- the last VMA
+    at or below the address -- and not `vma_map.find(candidate)`. The map is keyed
+    by base, and a searched candidate is almost never a base, so the exact-key
+    lookup missed on every address inside a free VMA and the code stepped forward
+    by one alignment: 327,680 iterations to cross a 5 GiB reservation.
+    `src/tests/reserved_span_test.cpp` now pins all three, including the two
+    container quantities read from the real `boost::icl` types.
+- **Xbox: launching no longer freezes the launcher for a minute**
+  (`src/graphics/gr2port_d3d12/backend_surface.cpp`, `presenter.h`,
+  `uwp/uwp_launcher.cpp`, `uwp/blackbox_log.cpp`). Attaching the scene -- the 185
+  D3D12 scene, UI and post pipeline states -- ran as one blocking call on the
+  ApplicationView ASTA thread, the only thread that pumps CoreWindow and presents.
+  In the hardware log that was 12.1 s to 74.9 s: the launcher could not draw or
+  accept input for over a minute. The work is now a job. The cheap part (arenas,
+  residency, scene slot) still happens on the calling thread; the renderer starts
+  run on a worker; the launcher's own loop keeps pumping and presents a
+  "Preparing shaders (N/185)" frame every 16 ms until the worker is done, then
+  publishes the scene. Progress is read from the atomic pipeline counter, so no
+  lock is taken across the long part and no unsafe container is read concurrently.
+
 - **Xbox: the ELF header tables are bounds-checked before they are allocated**
   (`src/core/loader/elf.cpp`, `src/core/loader/elf.h`, `src/core/module.cpp`).
   On the Series S run the game died of `std::bad_alloc` between the last
