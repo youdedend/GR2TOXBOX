@@ -47,6 +47,7 @@
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.UI.Core.h>
@@ -331,6 +332,37 @@ struct KeyArt {
     }
     [[nodiscard]] ImTextureID Id() const { return texture.GetTexture().im_id; }
 };
+
+/// The launcher's own key art, shipped inside the package.
+///
+/// Before a dump is chosen there is no `pic1.png` to show, and Home drew only
+/// the painted skyline -- which made the first screen a player ever sees the
+/// plainest one. This is the same official art, dimmed and pre-shaded on the
+/// build host by `tools/art/make_uwp_assets.py`, so it costs one decode at
+/// startup and nothing at run time.
+///
+/// A missing file is not an error: the painted backdrop in `DrawBackdrop` is
+/// still the floor, and this only raises it.
+KeyArt LoadPackagedArt() {
+    KeyArt art;
+    try {
+        const auto installed =
+            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
+        const std::filesystem::path dir{installed.Path().c_str()};
+        auto texture = ImGui::RefCountedTexture::DecodePngFile(dir / "Assets" / "default_backdrop.png");
+        const auto image = texture.GetTexture();
+        if (image.im_id != nullptr && image.width > 0 && image.height > 0) {
+            art.texture = std::move(texture);
+            art.width = static_cast<int>(image.width);
+            art.height = static_cast<int>(image.height);
+            Blackbox::Milestone("launcher key art: packaged default backdrop decoded");
+            return art;
+        }
+    } catch (...) {
+        // Package::Current() throws off-package; the painted backdrop covers it.
+    }
+    return art;
+}
 
 KeyArt LoadKeyArt() {
     KeyArt art;
@@ -718,7 +750,12 @@ struct SessionState {
         debug.frame_ms = model.live.frame_ms;
         model.hdr_supported = Renderer::HdrSupported();
         if (!art.Valid()) {
+            // The dump's own art wins; the packaged backdrop is the fallback so
+            // Home is never bare, not a replacement for the real key art.
             art = LoadKeyArt();
+            if (!art.Valid()) {
+                art = LoadPackagedArt();
+            }
         }
         ApplyKeyArt();
     }

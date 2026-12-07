@@ -187,12 +187,22 @@ inline void DrawBackdrop(ImDrawList* d, ImVec2 size) {
 /// a left-to-right ramp under the text column, both stronger at the edges.
 inline void DrawKeyArtScrim(ImDrawList* d, ImVec2 size) {
     const auto& t = Theme::GravityRush;
-    d->AddRectFilledMultiColor(ImVec2(0, 0), size, Col(WithAlpha(t.bg, 0.55f)),
-                               Col(WithAlpha(t.bg, 0.55f)), Col(WithAlpha(t.bg, 0.80f)),
-                               Col(WithAlpha(t.bg, 0.80f)));
-    d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x * 0.68f, size.y),
-                               Col(WithAlpha(t.bg, 0.78f)), Col(WithAlpha(t.bg, 0.0f)),
-                               Col(WithAlpha(t.bg, 0.0f)), Col(WithAlpha(t.bg, 0.78f)));
+    // One dimming step, and only as much as the text needs. The cards are opaque
+    // so they defend themselves; what this has to protect is the 20-26 px text
+    // that sits on bare art -- the header, the hint bar and the value column.
+    // It was tuned at 0.55/0.80 before there was any art behind it by default,
+    // which left the official key art covered by so much indigo that the first
+    // screenshots of it looked like a blank page with a blue cast.
+    // The vertical pass does the heavy lifting; the left ramp is only there so
+    // the title column is calmer than the art. Values chosen by reading the
+    // rendered page, not by taste: at 0.30 the header sat on Kat's hair and the
+    // hint bar on her shoulder, both of which lost their contrast.
+    d->AddRectFilledMultiColor(ImVec2(0, 0), size, Col(WithAlpha(t.bg, 0.72f)),
+                               Col(WithAlpha(t.bg, 0.72f)), Col(WithAlpha(t.bg, 0.86f)),
+                               Col(WithAlpha(t.bg, 0.86f)));
+    d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x * 0.70f, size.y),
+                               Col(WithAlpha(t.bg, 0.62f)), Col(WithAlpha(t.bg, 0.0f)),
+                               Col(WithAlpha(t.bg, 0.0f)), Col(WithAlpha(t.bg, 0.62f)));
 }
 
 /// The title block that every page shares: the eyebrow, the hero line, the gold
@@ -299,14 +309,18 @@ inline void DrawHintBar(ImFont* hint, const Hint* hints, int count) {
 inline void BeginPage(ImGuiIO& io, ImVec2 size, const UiModel::KeyArtView& art = {}) {
     io.DisplaySize = size;
     ImGui::NewFrame();
-    // Key art under the scrim, so no page has to remember to draw it and no page
-    // can draw a card under it by accident.
+    // Order matters, and it was wrong: the painted backdrop is opaque, so drawing
+    // it *after* the key art painted over the art completely. `pic1.png` from a
+    // dump had therefore never been visible -- every screenshot with a validated
+    // dump looked identical to one without, which is exactly the bug a review
+    // screenshot is supposed to catch and this one hid.
+    //   painter's order: skyline (opaque) -> key art -> scrim -> window
+    DrawBackdrop(ImGui::GetBackgroundDrawList(), size);
     if (art.Valid()) {
         ImGui::GetBackgroundDrawList()->AddImage(
             reinterpret_cast<ImTextureID>(art.id), ImVec2(0.0f, 0.0f), ImVec2(size.x, size.y));
         DrawKeyArtScrim(ImGui::GetBackgroundDrawList(), size);
     }
-    DrawBackdrop(ImGui::GetBackgroundDrawList(), size);
     // The window is transparent and the backdrop is on the background list, so
     // the key art (when there is any) shows through everything that is not a card.
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
@@ -351,7 +365,10 @@ inline void ListRow(ImFont* body, ImFont* hint, ImVec2 min, float width, float h
     // accent_soft is already an 18%-alpha wash. Alphaing it again to 0.85 is
     // what turned the focused row into a solid gold slab and dropped the label
     // below 4.5:1; the wash plus the 3 px focus ring is the whole treatment.
-    const ImVec4 fill = style.focused ? t.accent_soft : WithAlpha(t.surface, 0.90f);
+    // Rows sit over key art now, so an unfocused row needs to be opaque enough to
+    // keep 26 px text legible without hiding the art between rows. 0.90 let the
+    // wallpaper's bright sky show through a row's own label.
+    const ImVec4 fill = style.focused ? t.accent_soft : WithAlpha(t.surface, 0.94f);
     d->AddRectFilled(min, max, Col(fill), 14.0f);
     if (style.focused) {
         d->AddRect(min, max, Col(t.focus_ring), 14.0f, 0, 3.0f);
@@ -411,10 +428,17 @@ inline void ListRow(ImFont* body, ImFont* hint, ImVec2 min, float width, float h
 /// plus a fixed offset and laid it across the whole row width, which put it
 /// straight through the label text.
 inline void RowSliderTrack(ImDrawList* d, ImVec2 row_min, float row_w, float row_h,
-                           float value_column, int value, int min, int max, bool focused) {
+                           float track_left, float value_x, int value, int min, int max,
+                           bool focused) {
     const auto& t = Theme::GravityRush;
-    const float x0 = row_min.x + value_column;
-    const float x1 = row_min.x + row_w - 150.0f;
+    // The track stops short of the number column by the thumb's own radius plus
+    // a visible gap. It used to end 40 px *past* the start of the number, so at
+    // 100% the thumb sat on top of the "100%". A thumb that touches its own
+    // readout looks like a rendering fault even when the value is right.
+    constexpr float kThumbRadius = 9.0f;
+    constexpr float kGap = 15.0f;
+    const float x0 = row_min.x + track_left;
+    const float x1 = row_min.x + value_x - kThumbRadius - kGap;
     if (x1 - x0 < 60.0f) {
         return;
     }
@@ -425,7 +449,7 @@ inline void RowSliderTrack(ImDrawList* d, ImVec2 row_min, float row_w, float row
                      Col(WithAlpha(t.border, 0.9f)), 3.0f);
     d->AddRectFilled(ImVec2(x0, cy - 3.0f), ImVec2(x0 + (x1 - x0) * fill, cy + 3.0f),
                      Col(focused ? t.focus_ring : t.accent), 3.0f);
-    d->AddCircleFilled(ImVec2(x0 + (x1 - x0) * fill, cy), 9.0f,
+    d->AddCircleFilled(ImVec2(x0 + (x1 - x0) * fill, cy), kThumbRadius,
                        Col(focused ? t.focus_ring : t.accent), 20);
 }
 
@@ -518,7 +542,7 @@ inline void DrawHome(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* bo
     if (safe) {
         ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
         ImGui::SetCursorScreenPos(ImVec2(s_min.x + 30.0f, s_max.y - 74.0f));
-        ImGui::TextUnformatted("LauncherSettings changes made here are kept on the next boot.");
+        ImGui::TextUnformatted("Settings changes made here are kept on the next boot.");
         ImGui::PopStyleColor();
     } else if (!model.game.detail.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
@@ -951,8 +975,8 @@ inline void DrawOptions(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont*
                 /*value_column=*/rows_w - 190.0f);
         (void)kValueColumn;
         if (row.kind == RowKind::Slider) {
-            RowSliderTrack(d, ImVec2(rows_x, row_y), rows_w, row_h, 330.0f, row.value, row.min,
-                           row.max, focused);
+            RowSliderTrack(d, ImVec2(rows_x, row_y), rows_w, row_h, /*track_left=*/330.0f,
+                           /*value_x=*/rows_w - 190.0f, row.value, row.min, row.max, focused);
         } else if (row.kind == RowKind::Toggle) {
             // The pill replaces the right-hand number's space; the word stays.
             RowTogglePill(d, ImVec2(rows_x, row_y), rows_w, row_h, rows_w - 190.0f,

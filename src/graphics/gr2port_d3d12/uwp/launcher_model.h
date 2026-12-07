@@ -55,7 +55,11 @@ struct LauncherSettings {
     int invert_y = 0;
     int invert_x = 0;
     int rumble = 70;
-    int show_button_prompts = 1;
+    // 0 = Xbox, 1 = PlayStation, 2 = Keyboard. Xbox is the default because this
+    // launcher only runs on an Xbox; starting on PlayStation glyphs meant every
+    // new player's first act was correcting it. Not overwritten if the settings
+    // file already holds a value, so a deliberate choice survives.
+    int show_button_prompts = 0;
     int touchpad_chords = 1;    // View + D-Pad / R3 -> flick attacks, Panther
     int style_shortcuts = 1;    // LB/RB + Y -> Lunar / Jupiter / Normal
     int gyro_to_stick = 1;      // tilt drives the right stick

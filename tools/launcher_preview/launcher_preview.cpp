@@ -36,6 +36,8 @@
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
 // imgui_config.h routes IM_ASSERT through this symbol, which the emulator's
 // own code provides. In a host tool the honest implementation prints and aborts.
@@ -64,6 +66,31 @@ struct Texture {
 
 std::map<ImTextureData*, std::unique_ptr<Texture>> g_textures;
 Texture g_blank;
+
+// A texture that does not come from ImGui's atlas: the packaged launcher backdrop.
+// The preview has no D3D12 device, so it stands in for one by decoding the same
+// PNG the console decodes at startup and handing the draw list its address. Without
+// this the Home screenshots would show the painted skyline and quietly disagree
+// with the build that ships.
+std::unique_ptr<Texture> g_backdrop;
+ImTextureID g_backdrop_id = nullptr;
+
+bool LoadBackdrop(const char* path, FILE* report) {
+    int w = 0, h = 0, n = 0;
+    unsigned char* px = stbi_load(path, &w, &h, &n, 4);
+    if (px == nullptr) {
+        std::fprintf(report, "launcher_preview: no backdrop at %s; Home will show the "
+                             "painted skyline\n", path);
+        return false;
+    }
+    g_backdrop = std::make_unique<Texture>();
+    g_backdrop->w = w;
+    g_backdrop->h = h;
+    g_backdrop->rgba.assign(px, px + static_cast<std::size_t>(w) * h * 4);
+    stbi_image_free(px);
+    g_backdrop_id = reinterpret_cast<ImTextureID>(g_backdrop.get());
+    return true;
+}
 
 Texture& TextureFor(ImTextureData* data) {
     if (data == nullptr) {
@@ -409,12 +436,21 @@ void Rasterize(ImDrawData* draw_data, int width, int height, std::vector<unsigne
     }
 }
 
-bool RenderPage(const char* out_dir, const char* file, const UiModel& model, const Navigator& nav,
+bool RenderPage(const char* out_dir, const char* file, const UiModel& model_in, const Navigator& nav,
                 Fonts& fonts, ImGuiContext* ctx, const std::string& headline = {},
                 const std::string& body_text = {}, bool error = false) {
     ImGui::SetCurrentContext(ctx);
     ImGuiIO& io = ImGui::GetIO();
     const int w = 1920, h = 1080;
+    // The console hands the launcher the dump's pic1.png, and the packaged
+    // backdrop when there is no dump. The preview mirrors that with the file
+    // tools/art/make_uwp_assets.py wrote, so the two show the same page.
+    UiModel model = model_in;
+    if (g_backdrop_id != nullptr && !model.key_art.Valid()) {
+        model.key_art.id = g_backdrop_id;
+        model.key_art.width = g_backdrop->w;
+        model.key_art.height = g_backdrop->h;
+    }
     // The page's own entry point. This is the shipping code.
     Ui::DrawScreen(io, model, nav, fonts.hero, fonts.body, fonts.title, fonts.hint, headline,
                    body_text, error);
@@ -496,6 +532,13 @@ int main(int argc, char** argv) {
 
     Theme::ApplyImGuiStyle(Theme::GravityRush);
     Fonts fonts = LoadFonts(io);
+
+    // Relative to the repository root: build.sh runs this from there.
+    if (!LoadBackdrop("src/graphics/gr2port_d3d12/uwp/default_backdrop.png", stderr) &&
+        !LoadBackdrop("../src/graphics/gr2port_d3d12/uwp/default_backdrop.png", stderr)) {
+        std::fprintf(stderr, "launcher_preview: default backdrop not found; run "
+                             "tools/art/make_uwp_assets.py first\n");
+    }
     std::printf("launcher_preview: rendering 18 pages at 1920x1080\n");
 
     UiModel model = MakeModel();
