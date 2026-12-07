@@ -1764,13 +1764,14 @@ endif()
 if (TARGET Boost::headers)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE Boost::headers)
 endif()
-# io_file.cpp's GetFileMapping() calls CreateFileMapping2, which lives in
-# kernel32. gr2port resolves it through the desktop umbrella libraries it
-# already links; this target links almost nothing, so it has to ask. The UWP
-# build has its own branch there (CreateFileMappingFromApp, part of the onecore
-# surface in WindowsApp.lib), so this is desktop-only.
+# io_file.cpp's GetFileMapping() calls CreateFileMapping2 on the desktop path.
+# Every desktop C++ target already links kernel32.lib by default and that is not
+# enough: the symbol is exported from the onecore surface, which is why gr2port
+# names mincore above. This target links almost nothing on its own, so it has to
+# ask for the same thing. The UWP build takes the other branch there
+# (CreateFileMappingFromApp, in WindowsApp.lib), so this is desktop-only.
 if (WIN32 AND NOT GR2_XBOX_UWP)
-    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE kernel32)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE mincore kernel32)
 endif()
 if (TARGET SDL3::SDL3)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE SDL3::SDL3)
