@@ -582,8 +582,10 @@ jobs:
           }
           # Anything else in the download has to be a framework dependency. Match
           # those by kind, not by filename: the required package is
-          # Microsoft.VCLibs.140.00.UWPDesktop.appx, and a hard-coded name here
-          # turns a correct dependency into a failed build.
+          # Microsoft.VCLibs.x64.14.00.appx (from the ExtensionSDKs directory,
+          # stashed beside the .msix by package_msix.ps1), and a hard-coded name
+          # here turns a correct dependency into a failed build -- which is
+          # exactly what the first version of this check did.
           $frameworkDependencies = @($entries | Where-Object { $_ -match '\.appx$' })
           $unexpected = @($entries | Where-Object {
             $expected -notcontains $_ -and $_ -notmatch '\.appx$'
