@@ -445,10 +445,34 @@ void DrawProgressPanel(ImVec2 origin, float width, const Attach::ShaderProgress&
 
 void DrawActionList(const LauncherFonts& fonts, const ActionRow* rows, int count, int focus,
                     float width) {
+    if (rows == nullptr || count <= 0) {
+        return;
+    }
+    // The list is the last thing in the column, and the hint bar owns the bottom
+    // safe margin. Work out how much room is actually left rather than assuming
+    // there is enough: with three panels above it the four rows would otherwise
+    // run under the hint bar, which is the same class of mistake as the "Folder:
+    // Preparing shad" clipping -- content drawn into space that belongs to
+    // something else.
+    constexpr float kSpacing = 12.0f;
+    constexpr float kPreferred = 72.0f;
+    constexpr float kMinimum = 44.0f;
+    const float top = ImGui::GetCursorScreenPos().y;
+    const float available = Layout::kHintRowY - top;
+    float height = (available - kSpacing * (count - 1)) / static_cast<float>(count);
+    if (height > kPreferred) {
+        height = kPreferred;
+    }
+    if (height < kMinimum) {
+        // Not enough room for even a legible row set: draw what fits and let the
+        // caller's own clipping handle the rest. No row is drawn overlapping the
+        // hint bar.
+        return;
+    }
     ImGui::PushFont(fonts.body, Layout::kSubPx);
     for (int i = 0; i < count; ++i) {
-        Theme::DrawActionRow(Theme::GravityRush, rows[i].label, i == focus, true, width, 72.0f);
-        ImGui::Dummy(ImVec2(0.0f, 12.0f));
+        Theme::DrawActionRow(Theme::GravityRush, rows[i].label, i == focus, true, width, height);
+        ImGui::Dummy(ImVec2(0.0f, kSpacing));
     }
     ImGui::PopFont();
 }
