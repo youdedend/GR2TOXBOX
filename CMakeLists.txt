@@ -1740,8 +1740,24 @@ target_include_directories(xbox_elf_header_bounds_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_compile_definitions(xbox_elf_header_bounds_selftest PRIVATE FMT_HEADER_ONLY)
+# host_fs.h holds a tsl::robin_map case-path cache and includes
+# <tsl/robin_map.h> by name. gr2port gets that include directory from the
+# tsl::robin_map target on its own link line; the test compiles host_fs.cpp
+# directly, so it has to ask for the same thing. Without this the Windows jobs
+# stop with "'tsl/robin_map.h' file not found", which is a missing include
+# path, not a bad test.
+if (TARGET tsl::robin_map)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE tsl::robin_map)
+else()
+    target_include_directories(xbox_elf_header_bounds_selftest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/externals/robin-map/include
+    )
+endif()
 if (TARGET fmt::fmt)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE fmt::fmt)
+endif()
+if (TARGET Boost::headers)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE Boost::headers)
 endif()
 if (TARGET SDL3::SDL3)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE SDL3::SDL3)
