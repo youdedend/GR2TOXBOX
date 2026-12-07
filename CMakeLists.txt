@@ -1712,6 +1712,17 @@ target_include_directories(xbox_guest_page_pager_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# The guest address-placement rule. This is the regression test for the Series S
+# crash at address_space.cpp SplitRegion ("Cannot fit region into one placeholder"):
+# a mapping may only be placed inside one host reservation, and the search has to
+# step over a reservation boundary instead of handing back a range that crosses it.
+add_executable(xbox_reserved_span_selftest
+    src/tests/reserved_span_test.cpp
+)
+target_include_directories(xbox_reserved_span_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
 add_executable(xbox_chords_selftest
     src/tests/xbox_chords_test.cpp
     src/tests/selftest_log.cpp
@@ -1737,6 +1748,7 @@ target_compile_definitions(xbox_gamepad_feel_selftest PRIVATE GR2_GAMEPAD_FEEL_S
 include(CTest)
 if (BUILD_TESTING)
     add_test(NAME xbox_gamepad_feel COMMAND xbox_gamepad_feel_selftest)
+    add_test(NAME xbox_reserved_span COMMAND xbox_reserved_span_selftest)
     add_test(NAME xbox_memory_budget COMMAND xbox_memory_budget_selftest)
     add_test(NAME xbox_uwp_guest_memory COMMAND xbox_uwp_guest_memory_selftest)
     add_test(NAME xbox_guest_page_pager COMMAND xbox_guest_page_pager_selftest)

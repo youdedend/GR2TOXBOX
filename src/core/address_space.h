@@ -124,6 +124,11 @@ public:
     /// alias is managed by the strict-W^X transition path.
     [[nodiscard]] bool IsGuestCodeMapping(VAddr virtual_addr, u64 size);
 
+    /// True when [virtual_addr, virtual_addr + size) lies inside one reserved
+    /// range. A range that crosses a boundary between two reservations cannot be
+    /// committed as one mapping, so address searches must stay inside one.
+    [[nodiscard]] bool IsSingleRegion(VAddr virtual_addr, u64 size);
+
     // Returns an interval set containing all usable regions.
     boost::icl::interval_set<VAddr> GetUsableRegions();
 

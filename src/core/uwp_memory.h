@@ -45,11 +45,20 @@ namespace Core::Xbox {
 #endif
 inline constexpr u64 GuestMemoryCeilingBytes =
     static_cast<u64>(GR2_XBOX_GUEST_MEMORY_CEILING_MIB) * 1_MB;
-/// Guest flexible memory: the PS4's own pool size, and the floor on the console.
-/// The linker maps eboot.bin and every PRX segment into the flexible pool
-/// *before* `MemoryManager::SetupMemoryRegions()` runs, so the pool is never cut
-/// below what a PS4 gives the game -- only direct memory takes the cut.
-inline constexpr u64 GuestFlexibleCeilingBytes = 512_MB;
+/// Guest flexible memory on the console.
+///
+/// This is **not** the PS4's own 512 MiB pool, it is what Gravity Rush 2 actually
+/// asks for. On the Series S hardware run the flexible pool ran dry before the
+/// first frame: the linker had already mapped 314 + 111 + 14 MiB of modules into
+/// it, and `Game:Main` then asked for 255 MiB and 160 MiB more on top of the
+/// ~482 MiB that was left -- while direct memory had only been asked for
+/// 1,406 MiB of its 2,688 MiB share. Sizing flexible at the PS4 figure starves
+/// the pool the game actually uses.
+///
+/// 1,024 MiB covers the modules, those two mappings and the headroom the game
+/// keeps asking for, and leaves direct memory 2,176 MiB -- 770 MiB more than the
+/// hardware log shows it requesting at boot.
+inline constexpr u64 GuestFlexibleCeilingBytes = 1024_MB;
 /// Guest direct memory at its largest: the ceiling minus the flexible pool. The
 /// memory manager's physical maps are pre-initialized to exactly this split, so
 /// the flexible pool starts where direct memory ends and `SetupMemoryRegions()`

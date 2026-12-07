@@ -346,21 +346,48 @@ try {
 # ---------------------------------------------------------------------------
 # 6. Bundle
 # ---------------------------------------------------------------------------
-# Keep symbols outside staging: never put them in the sideloaded package.
-foreach ($symbol in @("GR2port.pdb", "GR2port.map")) {
-    $file = Get-ChildItem $BuildDir -Recurse -File -Filter $symbol | Select-Object -First 1
-    if (-not $file) { throw "Missing external debug symbol: $symbol" }
-    Copy-Item $file.FullName (Join-Path $OutDir $symbol)
-}
-Copy-Item "tools/symbolicate_crash.py" (Join-Path $OutDir "symbolicate_crash.py")
+# The downloadable bundle carries exactly what a console needs and nothing else:
+# the signed .msix, the .cer that signs it, any framework dependency package the
+# manifest requires, and the quickstart. Symbols, maps and the symbolication
+# helper are published as their own CI artifacts -- they are for reading a crash
+# log, not for sideloading, and they made every download several times larger.
+#
+# The required dependencies are the VCLibs framework packages inside the .msix:
+# the console must already have them, and a sideload that fails on a missing
+# framework is indistinguishable from a broken package.
+$dependencyPackages = @(Get-ChildItem $OutDir -File -Filter "*.appx" -ErrorAction SilentlyContinue)
 Copy-Item (Join-Path $SigningDir "GR2port-XboxDevMode.cer") $OutDir
+
 $bundleDir = Join-Path $OutDir "GR2port-XboxSeriesXS-UWP"
 if (Test-Path $bundleDir) { Remove-Item -Recurse -Force $bundleDir }
 New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
-Get-ChildItem $OutDir -File | ForEach-Object { Copy-Item $_.FullName $bundleDir }
+$bundleFiles = @(
+    (Join-Path $OutDir (Split-Path $msixPath -Leaf)),
+    (Join-Path $OutDir "GR2port-XboxDevMode.cer"),
+    (Join-Path $OutDir "QUICKSTART-XBOX.txt")
+) + ($dependencyPackages | ForEach-Object { $_.FullName })
+foreach ($file in $bundleFiles) {
+    if (-not (Test-Path $file)) { throw "Missing from the release bundle: $file" }
+    Copy-Item $file $bundleDir
+}
 $zipPath = Join-Path "xbox-package" "GR2port-XboxSeriesXS-UWP.zip"
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 Compress-Archive -Path "$bundleDir/*" -DestinationPath $zipPath -Force
+
+# Prove the bundle is what this comment says it is. A .pdb or .map inside the
+# download is the regression this guards.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$bundleArchive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
+try {
+    $bundleEntries = @($bundleArchive.Entries | ForEach-Object { $_.FullName })
+} finally {
+    $bundleArchive.Dispose()
+}
+$unexpected = @($bundleEntries | Where-Object { $_ -match '\.(pdb|map)$' -or $_ -eq 'symbolicate_crash.py' })
+if ($unexpected.Count -gt 0) {
+    throw "The release bundle must not carry debug symbols: $($unexpected -join ', ')"
+}
+Write-Host "::notice title=Release bundle::$($bundleEntries -join ', ')"
 
 Write-Host "Bundle: $zipPath"
 Get-ChildItem $OutDir -File | ForEach-Object { Write-Host "  $($_.Name)  $($_.Length) bytes" }

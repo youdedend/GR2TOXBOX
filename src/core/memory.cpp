@@ -17,6 +17,7 @@
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/process.h"
 #include "core/memory.h"
+#include "core/reserved_span.h"
 #include "core/uwp_memory.h"
 
 namespace Core {
@@ -1653,6 +1654,19 @@ s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPool
     return ORBIS_OK;
 }
 
+bool MemoryManager::FitsOneReservedRegion(VAddr virtual_addr, u64 size) {
+    if (size > UINT64_MAX - virtual_addr) {
+        return false;
+    }
+    const auto reserved = impl.GetUsableRegions();
+    for (const auto& interval : reserved) {
+        if (virtual_addr >= interval.lower() && virtual_addr + size <= interval.upper()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
     // Calculate the minimum and maximum addresses present in our address space.
     auto min_search_address = impl.SystemManagedVirtualBase();
@@ -1671,43 +1685,43 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
 
     // Align up the virtual_addr first.
     virtual_addr = Common::AlignUp(virtual_addr, alignment);
-    auto it = FindVMA(virtual_addr);
 
-    // If the VMA is free and contains the requested mapping we are done.
-    if (it->second.IsFree() && it->second.Contains(virtual_addr, size)) {
-        return virtual_addr;
+    // The address has to land inside a single host reservation, so the search is
+    // driven by the reservations themselves rather than by the free VMAs alone.
+    // `GetUsableRegions()` is the same list the VMA map was seeded from, so an
+    // address found here is free in the map; the VMA check below confirms it.
+    const auto reserved = impl.GetUsableRegions();
+    std::vector<Core::ReservedSpan> spans;
+    spans.reserve(reserved.size());
+    for (const auto& interval : reserved) {
+        if (interval.upper() < virtual_addr || interval.lower() >= max_search_address) {
+            continue;
+        }
+        spans.push_back(Core::ReservedSpan{interval.lower(), interval.upper()});
     }
 
-    // If we didn't hit the return above, then we know the current VMA isn't suitable
-    it++;
-
-    // Search for the first free VMA that fits our mapping.
-    while (it != vma_map.end()) {
-        if (!it->second.IsFree()) {
-            it++;
-            continue;
-        }
-
-        const auto& vma = it->second;
-        virtual_addr = Common::AlignUp(vma.base, alignment);
-        // Sometimes the alignment itself might be larger than the VMA.
-        if (virtual_addr > vma.base + vma.size) {
-            it++;
-            continue;
-        }
-
-        // Make sure the address is within our defined bounds
-        if (virtual_addr >= max_search_address) {
-            // There are no free mappings within our safely usable address space.
+    while (true) {
+        const u64 candidate =
+            Core::FindFirstFittingAddress(virtual_addr, size, alignment, spans.data(), spans.size());
+        if (candidate == 0 || candidate >= max_search_address) {
             break;
         }
 
-        // If there's enough space in the VMA, return the address.
-        const u64 remaining_size = vma.base + vma.size - virtual_addr;
-        if (remaining_size >= size) {
-            return virtual_addr;
+        const auto it = vma_map.find(candidate);
+        if (it != vma_map.end() && it->second.IsFree() &&
+            it->second.Contains(candidate, size)) {
+            return candidate;
         }
-        it++;
+
+        // Inside this reservation but the VMA map says it is not free. Skip past
+        // whatever occupies it and keep looking; giving up here would fail a
+        // mapping that a later reservation could still hold.
+        const VAddr next = it == vma_map.end() ? candidate + alignment
+                                               : it->second.base + it->second.size;
+        if (next <= virtual_addr) {
+            break;
+        }
+        virtual_addr = next;
     }
 
     // Couldn't find a suitable VMA, return an error.

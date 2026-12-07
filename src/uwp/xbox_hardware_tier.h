@@ -35,6 +35,20 @@ struct RenderPresetConfig {
     bool     lighterTextures = false; // Recommended on Series S for heavy PS4 titles under 5,120 MiB
 };
 
+// Official Xbox Series X|S device IDs, spelled out as uint32_t.
+//
+// The SDK's own GAMING_DEVICE_DEVICE_ID_* constants are not present in every
+// Windows SDK that can build this package, and the previous version of this
+// function guarded each `case` label with `#ifdef`. On a SDK that omits them no
+// case survived, every console fell into `default`, and the launcher reported
+// and logged "Xbox One" on a Series S -- which is exactly what the hardware log
+// shows. These values are fixed by the platform, so they are defined here and no
+// longer depend on the header the build happens to use.
+inline constexpr uint32_t kDeviceIdXboxSeriesS = 0x1D27FABB;
+inline constexpr uint32_t kDeviceIdXboxSeriesSDevkit = 0x5AD61B3B;
+inline constexpr uint32_t kDeviceIdXboxSeriesX = 0x2F7A32BD;
+inline constexpr uint32_t kDeviceIdXboxSeriesXDevkit = 0xDE8A5661;
+
 inline ConsoleTier DetectConsoleTier() noexcept {
 #if defined(GR2_XBOX_UWP) || defined(_WIN32)
     GAMING_DEVICE_MODEL_INFORMATION info{};
@@ -42,22 +56,12 @@ inline ConsoleTier DetectConsoleTier() noexcept {
         info.vendorId != GAMING_DEVICE_VENDOR_ID_MICROSOFT) {
         return ConsoleTier::DesktopOrUnknown;
     }
-    // The device-id spellings are the SDK's; each one is guarded so a kit whose
-    // header lacks a devkit id still compiles and reports the retail model.
-    switch (info.deviceId) {
-#ifdef GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S
-    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S:
-#endif
-#ifdef GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S_DEVKIT
-    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S_DEVKIT:
-#endif
+    switch (static_cast<uint32_t>(info.deviceId)) {
+    case kDeviceIdXboxSeriesS:
+    case kDeviceIdXboxSeriesSDevkit:
         return ConsoleTier::SeriesS;
-#ifdef GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X
-    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X:
-#endif
-#ifdef GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X_DEVKIT
-    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X_DEVKIT:
-#endif
+    case kDeviceIdXboxSeriesX:
+    case kDeviceIdXboxSeriesXDevkit:
         return ConsoleTier::SeriesX;
     default:
         return ConsoleTier::XboxOne;

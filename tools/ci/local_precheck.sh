@@ -1177,6 +1177,18 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  FAIL UWP guest memory $mode test"; cat "$OUT/err"
             failures=$((failures + 1))
         fi
+        # The placement rule behind the Series S SplitRegion crash: a mapping has
+        # to fit inside one host reservation, and the search steps over a
+        # reservation boundary instead of returning a range that crosses it.
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                src/tests/reserved_span_test.cpp \
+                -o "$OUT/reserved-span-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/reserved-span-$mode"; then
+            echo "  ok   reserved-span $mode guest placement tests"
+        else
+            echo "  FAIL reserved-span $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
     done
 fi
 

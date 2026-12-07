@@ -163,11 +163,38 @@ void CeilingIsThreePointTwoGigabytes() {
     CHECK(Core::Xbox::GuestDirectCeilingBytes + Core::Xbox::GuestFlexibleCeilingBytes ==
           Core::Xbox::GuestMemoryCeilingBytes);
     CHECK(Core::Xbox::PlatformPoolBytes == 5120 * M);
-    // The flexible pool is the PS4's own 512 MiB: the linker maps eboot.bin and
-    // every PRX segment into it before the regions are sized, so it is the one
-    // pool that is never cut. Direct memory takes the whole reduction.
-    CHECK(Core::Xbox::GuestFlexibleCeilingBytes == ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE);
-    CHECK(Core::Xbox::GuestDirectCeilingBytes == 2688 * M);
+    // The split follows the hardware log, not the PS4's pool size. GRAVITY RUSH 2
+    // used up 512 MiB of flexible memory on the modules alone and then asked for
+    // 415 MiB more before the first frame, while direct memory was still asking
+    // for only 1,406 MiB. Flexible is 1,024 MiB and direct takes the rest.
+    CHECK(Core::Xbox::GuestFlexibleCeilingBytes == 1024 * M);
+    CHECK(Core::Xbox::GuestDirectCeilingBytes == 2176 * M);
+    CHECK(Core::Xbox::GuestDirectCeilingBytes + Core::Xbox::GuestFlexibleCeilingBytes ==
+          Core::Xbox::GuestMemoryCeilingBytes);
+}
+
+// The hardware log's own numbers: the modules the linker mapped, then the two
+// flexible mappings Game:Main asked for after that.
+void HardwareLogFlexibleDemandFitsOnce() {
+    // 314 + 111 + 14 MiB of modules, then 255 MiB and 160 MiB.
+    constexpr u64 modules = (314 + 111 + 14) * M;
+    constexpr u64 first_request = 255 * M;
+    constexpr u64 second_request = 160 * M;
+    CHECK(modules + first_request + second_request <= Core::Xbox::GuestFlexibleCeilingBytes);
+
+    // And the direct memory the same log asked for still fits its share.
+    constexpr u64 boot_direct = 1406 * M;
+    CHECK(boot_direct <= Core::Xbox::GuestDirectCeilingBytes);
+}
+
+// The failing mapping from the log: MapNamedDirectMemory(len = 0x3df00000) after
+// flexible memory had already been mapped. The 991 MiB must fit a reserved region
+// on its own, and the budget must be able to hold it.
+void LargerThanBootDirectMappingHasRoom() {
+    constexpr u64 log_mapping = 0x3df00000ull;
+    CHECK(log_mapping <= Core::Xbox::GuestDirectCeilingBytes);
+    // Firmware 5.00+ hands the guest this many direct bytes in total.
+    CHECK(Core::Xbox::GuestDirectCeilingBytes <= ORBIS_KERNEL_TOTAL_MEM);
 }
 
 // ---------------------------------------------------------------------------
@@ -631,6 +658,8 @@ int main() {
                 Core::Xbox::IsXboxUwpBuild() ? "on" : "off");
     GuestPlusHeapFitsTheGameModePool();
     CeilingIsThreePointTwoGigabytes();
+    HardwareLogFlexibleDemandFitsOnce();
+    LargerThanBootDirectMappingHasRoom();
     RequestsAtTheCeilingAreUntouched();
     OversizedDevkitRequestIsReducedToTheCeiling();
     ResolutionPatchesCannotInflatePastTheCeiling();

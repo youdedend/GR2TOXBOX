@@ -1,5 +1,29 @@
 # Working on GR2toXBOX
 
+## Mandatory pre-task playbook sync
+
+Before starting **any** new task, check the playbook this port is built from:
+
+```bash
+git ls-remote https://github.com/youdedend/xbox-uwp-playbook.git refs/heads/main
+# or: gh api repos/youdedend/xbox-uwp-playbook/commits/main --jq '.sha'
+cat .xbox_playbook_sha          # the commit this repo is synced to
+```
+
+If `main` has moved, inspect the diff (`SKILL.md`, `references/`, `templates/`,
+`scripts/`) and, when it touches them, sync the files that live here:
+
+| Playbook file | This repo |
+| --- | --- |
+| `scripts/xbox_preflight_audit.py` | `scripts/xbox_preflight_audit.py` |
+| `docs/XBOX_LANDMINES.md` | `docs/XBOX_LANDMINES.md` |
+| `templates/xbox_hardware_tier.h` | `src/uwp/xbox_hardware_tier.h` |
+
+Then record the new commit in `.xbox_playbook_sha`, re-run the scorecard and the
+host pre-check, and say so in the commit message. A playbook commit that only
+changes prose still moves the stamp; only the three files above are ever copied
+in verbatim, and everything else is adopted deliberately rather than wholesale.
+
 > **Read [`docs/XBOX_LANDMINES.md`](docs/XBOX_LANDMINES.md) before changing anything that
 > ships in the Xbox package** (UWP entry, D3D12 backend, memory, input, audio, manifest,
 > CI). Every entry is a failure that was seen on a real Xbox Series X|S in Dev Mode, not

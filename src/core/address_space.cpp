@@ -41,6 +41,24 @@ asm(".zerofill USER_AREA,USER_AREA,__USER_AREA,0x5F9000000000");
 
 namespace Core {
 
+// Floors a region's address range to the host allocation granularity.
+//
+// Two rules in this file rest on it. A region is the in-place bookkeeping for
+// one host reservation, and only the *first* region of a run may be committed
+// (`MapRegion` commits from the region's own base), so the start of every region
+// must lie on a granularity boundary. The other is `SearchFree`: the free VMA
+// map it searches is seeded from `GetUsableRegions()`, which reports these same
+// regions, and `CreateArea` in memory.cpp trusts that anything inside a free VMA
+// is address space the process can map. A region that started one page past a
+// granularity boundary -- the 64 KiB guard kept below `EarlyGuestBase` can
+// produce exactly that -- would let a VMA search hand out an address inside a
+// host allocation that already exists. Flooring here keeps both true.
+constexpr VAddr REGION_GRANULARITY = 0x10000ULL;
+
+[[nodiscard]] constexpr VAddr FloorToGranularity(VAddr addr) {
+    return addr & ~(REGION_GRANULARITY - 1);
+}
+
 // Constants used for mapping address space.
 constexpr VAddr SYSTEM_MANAGED_MIN = 0x400000ULL;
 constexpr VAddr SYSTEM_MANAGED_MAX = 0x7FFFFBFFFULL;
@@ -226,15 +244,17 @@ struct AddressSpace::Impl {
             // Check for free memory areas
             // Restrict region size to avoid overly fragmenting the virtual memory space.
             if (info.State == MEM_FREE && info.RegionSize > 0x1000000) {
-                VAddr addr = Common::AlignUp(reinterpret_cast<VAddr>(info.BaseAddress), alignment);
+                VAddr addr = FloorToGranularity(
+                    Common::AlignUp(reinterpret_cast<VAddr>(info.BaseAddress), alignment));
 #if defined(GR2_XBOX_UWP)
-                // Keep a 64 KiB guard before EarlyGuestBase so distinct MEM_RESERVE
-                // allocations never touch edge-to-edge and coalesce across AllocationBase
-                // boundaries in GetUsableRegions() or CoalesceFreeRegions().
+                // Never let a reserved range reach EarlyGuestBase: that span is a
+                // separate reservation, and two reservations that touch would
+                // hand the VMA map a single free area crossing the boundary. The
+                // floor keeps this range's own start inside what VirtualQuery
+                // reported as free.
                 if (early && addr < Core::Xbox::EarlyGuestBase &&
                     addr + size >= Core::Xbox::EarlyGuestBase) {
-                    const u64 max_before_early = Core::Xbox::EarlyGuestBase - alignment - addr;
-                    size = std::min(size, Common::AlignDown(max_before_early, alignment));
+                    size = Core::Xbox::EarlyGuestBase - addr;
                 }
                 if (size <= 0x1000000) {
                     continue;
@@ -655,10 +675,17 @@ struct AddressSpace::Impl {
         return protections;
     }
 
-    void UnmapRegion(MemoryRegion* region) {
+    // Releases the first `size` bytes of `region` back to the host. A partial
+    // release only happens when the region is wider than the unmapped range,
+    // which is the case where the range crossed a reservation boundary and so
+    // could not be split in the bookkeeping; releasing the whole region there
+    // would decommit memory outside the request.
+    void UnmapRegion(MemoryRegion* region, u64 size = 0) {
         VAddr virtual_addr = region->base;
         PAddr phys_base = region->phys_base;
-        u64 size = region->size;
+        if (size == 0 || size > region->size) {
+            size = region->size;
+        }
         ULONG prot = region->prot;
         s32 fd = region->fd;
 
@@ -688,10 +715,32 @@ struct AddressSpace::Impl {
         // First, get the region this range covers
         auto it = std::prev(regions.upper_bound(virtual_addr));
 
-        // All unmapped areas will coalesce, so there should be a region
-        // containing the full requested range. If not, then something is mapped here.
-        ASSERT_MSG(it->second.base + it->second.size >= virtual_addr + size,
-                   "Cannot fit region into one placeholder");
+        // A region is the bookkeeping for exactly one host reservation, and the
+        // range has to lie inside it. Running past its end means the request
+        // straddles the boundary between two reservations, which no single
+        // placeholder can cover; the caller has to be told, so that it fails the
+        // guest's mapping instead of splitting bookkeeping across a boundary no
+        // reservation spans.
+        //
+        // This was the `Cannot fit region into one placeholder` assertion in the
+        // hardware log: the guest asked to map 991 MiB of direct memory at an
+        // address picked by `SearchFree`, the free VMA there was the whole
+        // 0x100000000..0x10000000000 user span, and the 991 MiB crossed from the
+        // 5 GiB early reservation into the next one. `SearchFree` now only hands
+        // out addresses inside one region, and this check turns any remaining
+        // case into a reported error rather than a crash.
+        //
+        // Every caller runs under the address-space lock and releases it on
+        // return.
+        if (it == regions.end() || it->second.base > virtual_addr ||
+            it->second.base + it->second.size < virtual_addr + size) {
+            LOG_ERROR(Core,
+                      "Range {:#x}-{:#x} does not fit inside one reserved region "
+                      "({:#x}-{:#x}); refusing to split across a placeholder boundary",
+                      virtual_addr, virtual_addr + size, it->second.base,
+                      it->second.base + it->second.size);
+            return;
+        }
 
 #if defined(GR2_XBOX_UWP)
         // Placeholder-free Xbox UWP: MEM_RESERVE ranges allow committing,
@@ -814,6 +863,12 @@ struct AddressSpace::Impl {
         if (it->first != virtual_addr || it->second.size != size) {
             SplitRegion(virtual_addr, size);
             it = std::prev(regions.upper_bound(virtual_addr));
+            // SplitRegion rejects a range that crosses a reservation boundary.
+            // Committing it anyway would commit inside a neighbouring host
+            // allocation, so the mapping fails instead.
+            if (it->second.base != virtual_addr || it->second.size != size) {
+                return nullptr;
+            }
         }
 
         // Get the address and region for this range.
@@ -900,12 +955,28 @@ struct AddressSpace::Impl {
                 it = std::prev(regions.upper_bound(current_addr));
             }
 
+            // SplitRegion refuses a range that straddles two reservations, so the
+            // bookkeeping may still describe a wider span than the one being
+            // unmapped. Only the part of this region that lies under the request
+            // is decommitted; the walk then continues in the next one.
+            const u64 region_offset = current_addr >= it->second.base
+                                          ? current_addr - it->second.base
+                                          : 0;
+            const u64 region_available =
+                it->second.size > region_offset ? it->second.size - region_offset : 0;
+            const u64 region_size = std::min<u64>(size_to_unmap, region_available);
+            if (region_size == 0) {
+                LOG_ERROR(Core, "Unmap {:#x}: no reserved region covers this address",
+                          current_addr);
+                break;
+            }
+
             // Get the address and region corresponding to this range.
             auto& [base, region] = *it;
 
             // Unmap the region if it was previously mapped
             if (region.is_mapped) {
-                UnmapRegion(&region);
+                UnmapRegion(&region, region_size);
             }
 
             // Update region data
@@ -915,8 +986,8 @@ struct AddressSpace::Impl {
             region.prot = PAGE_NOACCESS;
 
             // Update loop variables
-            remaining_size -= size_to_unmap;
-            current_addr += size_to_unmap;
+            remaining_size -= region_size;
+            current_addr += region_size;
         }
 
         // Coalesce any free space produced from these unmaps.
@@ -1101,6 +1172,18 @@ struct AddressSpace::Impl {
             reserved_regions.insert({region.second.base, region.second.base + region.second.size});
         }
         return reserved_regions;
+    }
+
+    bool IsSingleRegion(VAddr virtual_addr, u64 size) {
+        std::scoped_lock lk{mutex};
+        if (regions.empty() || size > UINT64_MAX - virtual_addr) {
+            return false;
+        }
+        const auto it = std::prev(regions.upper_bound(virtual_addr));
+        if (it == regions.end() || it->second.base > virtual_addr) {
+            return false;
+        }
+        return virtual_addr + size <= it->second.base + it->second.size;
     }
 
     std::mutex mutex;
@@ -1510,6 +1593,18 @@ bool AddressSpace::IsGuestCodeMapping(VAddr virtual_addr, u64 size) {
     (void)virtual_addr;
     (void)size;
     return false;
+#endif
+}
+
+bool AddressSpace::IsSingleRegion(VAddr virtual_addr, u64 size) {
+#ifdef _WIN32
+    return impl->IsSingleRegion(virtual_addr, size);
+#else
+    // The POSIX backend has no per-reservation split bookkeeping; its usable
+    // ranges are three fixed spans that no guest mapping straddles.
+    (void)virtual_addr;
+    (void)size;
+    return true;
 #endif
 }
 

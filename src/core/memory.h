@@ -439,6 +439,10 @@ private:
 
     VAddr SearchFree(VAddr virtual_addr, u64 size, u32 alignment);
 
+    /// True when [virtual_addr, virtual_addr + size) lies inside one reserved
+    /// range, and can therefore be committed as a single mapping.
+    [[nodiscard]] bool FitsOneReservedRegion(VAddr virtual_addr, u64 size);
+
     /// Recompute the cached address span covered by vma_map. Called from every
     /// site that can change the map's structure.
     void RefreshVmaBounds();

@@ -10,7 +10,9 @@
 #
 #   xbox-uwp-msix  WindowsStore/UWP, GR2_XBOX_UWP=ON, GR2_RENDERER=D3D12.
 #                  Produces GR2port-XboxSeriesXS-UWP.zip: the signed .msix, the
-#                  .cer that signs it, and QUICKSTART-XBOX.txt.
+#                  .cer that signs it, any required framework dependency, and
+#                  QUICKSTART-XBOX.txt -- and nothing else. Symbols are uploaded
+#                  as a separate artifact.
 #
 #   release        Publishes Xbox-only releases, one per green Xbox build; keep
 #                  only the newest rolling Xbox pre-release and tag.
@@ -569,10 +571,24 @@ jobs:
             $archive.Dispose()
           }
 
-          $expected = @("GR2port-XboxSeriesXS-UWP_x64.msix", "GR2port-XboxDevMode.cer", "QUICKSTART-XBOX.txt", "GR2port.pdb", "GR2port.map", "symbolicate_crash.py")
+          # What a console needs, and only that: the signed package, the
+          # certificate that signs it, and the quickstart. Debug symbols travel in
+          # their own artifact, because they are for reading a crash log, not for
+          # sideloading, and packing them here multiplied the download size.
+          $expected = @("GR2port-XboxSeriesXS-UWP_x64.msix", "GR2port-XboxDevMode.cer", "QUICKSTART-XBOX.txt")
           $missing = @($expected | Where-Object { $entries -notcontains $_ })
           if ($missing.Count -gt 0) {
             throw "Missing from the bundle: $($missing -join ', '). It contains: $($entries -join ', ')"
+          }
+          # Anything else in the download has to be a framework dependency.
+          $allowed = @($expected + @("Microsoft.VCLibs.x64.14.00.Desktop.appx"))
+          $unexpected = @($entries | Where-Object { $allowed -notcontains $_ })
+          if ($unexpected.Count -gt 0) {
+            throw "The release bundle may only carry the signed .msix, its .cer, required dependencies and the quickstart; found: $($unexpected -join ', ')"
+          }
+          $symbols = @($entries | Where-Object { $_ -match '\.(pdb|map)$' })
+          if ($symbols.Count -gt 0) {
+            throw "Debug symbols must not be in the release bundle: $($symbols -join ', ')"
           }
 
           # The .msix has to carry the executable, the manifest and the resource
@@ -607,6 +623,19 @@ jobs:
             xbox-package/out/*.msix
             xbox-package/out/*.cer
           if-no-files-found: error
+          retention-days: 30
+
+      # Symbols and the symbolication helper, kept out of the download but still
+      # published: a crash log is only readable with the .pdb/.map from the same
+      # build, and the helper turns one into file/line.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gr2port-xbox-symbols-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+          path: |
+            xbox-package/out/*.pdb
+            xbox-package/out/*.map
+            xbox-package/out/symbolicate_crash.py
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Write the job summary
