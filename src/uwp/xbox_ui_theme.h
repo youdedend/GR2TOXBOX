@@ -32,7 +32,11 @@ inline constexpr float kCanvasHeight = 1080.0f;
 inline constexpr float kSafeMarginX = kCanvasWidth * 0.05f;
 inline constexpr float kSafeMarginY = kCanvasHeight * 0.05f;
 inline constexpr float kBodyTextPx = 26.0f;
-inline constexpr float kTitleTextPx = 48.0f;
+// The hero title, in pixels on the 1920x1080 canvas. The 10-foot design reference
+// asks for 56-64 px: at 48 the title was only twice the body size and the layout
+// did not read as a hierarchy from a sofa. 60 is the middle of that range and sits
+// between the body (26) and nothing above it.
+inline constexpr float kTitleTextPx = 60.0f;
 inline constexpr float kHintTextPx = 22.0f;
 
 struct ThemeTokens {

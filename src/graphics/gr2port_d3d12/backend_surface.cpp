@@ -270,11 +270,17 @@ bool BeginSceneAttachment() {
     // surface's own renderers and the pipeline cache, and holding surface_mutex
     // across a minute of PSO creation is exactly the freeze this replaces.
     attach_worker = std::jthread([s](std::stop_token) {
+        Blackbox::Milestone("attach worker entered");
         const bool ok = s->AttachSceneRenderers();
+        // Publish the result first, then say so. The reverse order leaves a
+        // window in which the log says the scene is ready and the loop is still
+        // looking at `Working` -- which is one frame, and there is no reason to
+        // make a reader reason about it.
         s->attach_state.store(ok ? Surface::kAttachComplete : Surface::kAttachFailed,
                               std::memory_order_release);
         Blackbox::Milestone(ok ? "scene renderers ready (all pipelines created)"
                                : "scene renderer start failed while creating pipelines");
+        Blackbox::Milestone("attach worker exiting");
     });
     return true;
 }
@@ -315,17 +321,23 @@ SceneAttachmentState SceneAttachmentProgress(int* created, int* total) {
 bool FinishSceneAttachment() {
     std::unique_lock lock{surface_mutex};
     if (!surface || !surface->ready) {
+        Blackbox::Milestone("attach finish refused: no ready surface");
         return false;
     }
     if (surface->attached) {
+        // Idempotent: a second call after a successful publish is a no-op, not a
+        // second Attach() of the ring.
         return true;
     }
     lock.unlock();
     if (attach_worker.joinable()) {
+        Blackbox::Milestone("attach finish: joining the worker");
         attach_worker.join();
+        Blackbox::Milestone("attach finish: worker joined");
     }
     lock.lock();
     if (!surface || !surface->ready) {
+        Blackbox::Milestone("attach finish refused: surface went away while joining");
         return false;
     }
     if (surface->attach_state.load(std::memory_order_acquire) != Surface::kAttachComplete) {
@@ -336,7 +348,9 @@ bool FinishSceneAttachment() {
     // The frame loop must not be inside Tick() when this runs: attaching the ring
     // requires both sides quiescent, and PublishAttachedScene is called from the
     // code path that has just stopped presenting.
+    Blackbox::Milestone("PublishAttachedScene begin");
     surface->PublishAttachedScene();
+    Blackbox::Milestone("PublishAttachedScene done");
     Blackbox::Milestone("scene arenas, residency heaps and 3D/UI/post PSOs ready");
     return true;
 }

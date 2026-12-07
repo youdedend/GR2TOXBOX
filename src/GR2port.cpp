@@ -911,6 +911,10 @@ bool BootConsoleGame(const GameCheck::Game& validated_game) {
     EmulatorState::GetInstance()->SetGameRunning(true);
     Blackbox::SetGameRoot(validated_game.root.wstring().c_str());
     Blackbox::Milestone("validated console dump root passed directly to Core::Emulator::Run");
+    // The last breadcrumb before the hand-off. If a log ends here and nowhere
+    // else, the launcher's half of the launch is done and anything after it belongs
+    // to the guest; if it ends before here, the wait loop is where to look.
+    Blackbox::Milestone("handing dump to Core::Emulator::Run");
     emulator->Run(validated_game.root);
     return true;
 }

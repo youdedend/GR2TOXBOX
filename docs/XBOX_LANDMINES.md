@@ -59,3 +59,29 @@
 16. **`boost::icl::interval_set::size()` is a cardinality, not an interval count (GR2TOXBOX, `6117c13`):** It is the number of *addresses* the set covers — ~1.1e12 for a console's three guest reservations — so `spans.reserve(reserved.size())` asked the allocator for 17.6 TB and threw `std::bad_alloc` on the first guest mapping, before any module loaded. Count intervals with `iterative_size()`, and prefer a fixed-size array on the address-search path so no count can be mis-used at all. `interval_set` also *merges* reservations that touch, destroying the fact that a commit cannot cross from one host reservation into the next: use `separate_interval_set` when the boundary matters. Two traps in the same container: `interval_bounds::bits()` is an enum (`0` open, `1` left-open/right-closed, `2` right-open, `3` closed), so a right-closed interval's `upper()` names its last address, not one past it; and a `signed char` domain silently treats `0x80` as negative and splits intervals in the wrong order.
 17. **`vma_map.find(addr)` misses inside a VMA (GR2TOXBOX, `6117c13`):** `memory.cpp`'s VMA map is keyed by each VMA's *base*. An address produced by a free-span search is almost never a base, so the exact-key lookup returned `end()` for addresses plainly inside a free VMA, and the search then advanced by one alignment: 327,680 iterations to cross a 5 GiB reservation. Use `FindVMA()` (`std::prev(upper_bound(addr))`) for "which VMA holds this address", and `find()` only when the key really is a base.
 18. **Never block the ApplicationView ASTA thread for seconds (GR2TOXBOX, `6117c13`):** Attaching the D3D12 scene — 185 scene/UI/post PSOs — took 12.1 s → 74.9 s on the Series S while running on the thread that pumps `CoreWindow` and presents. The launcher could not draw *or accept input* for a minute, which reads as a hang rather than a load. Any work that can take longer than a frame belongs on a worker thread, with the frame loop presenting a progress frame (and pumping events) until it finishes. Creating pipelines on a worker is safe — `PipelineCache::GetOrCreate*` takes its own lock — but do not read its map from the presenting thread; publish progress through an atomic.
+
+## 19. A wait loop must stop on the state that means *finished*
+
+The Series S boot hung for five minutes after `scene renderers ready (all pipelines
+created)`. The loop was
+
+```cpp
+if (state != Working && state != Ready) break;   // never true
+```
+
+and `Ready` *is* the worker having finished. The one state that satisfied the test,
+`Complete`, was published inside `FinishSceneAttachment()` -- called after the loop.
+No state the loop could observe ever ended it.
+
+Two rules came out of it. First, a wait condition is written against the state that
+means done, not against the set of states it is safe to still be in; enumerate the
+terminal states and let exactly one (the one the worker is running in) continue.
+Second, that decision belongs in a value a host test can drive
+(`src/graphics/gr2port_d3d12/scene_attach.h`, `scene_attach_test.cpp`), not inline in
+a WinRT file only a console can compile.
+
+The shape of the log is the diagnostic: `t=74953` then `t=370734`. A gap with no
+breadcrumb in it is indistinguishable from a hang *and* from slow work, which is why
+every step of a handoff across threads now logs one: worker exiting, loop exited,
+worker joined, publish begin/done, and the call into the guest.
+

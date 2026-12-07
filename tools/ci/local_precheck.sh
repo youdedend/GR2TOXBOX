@@ -1194,6 +1194,20 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  FAIL reserved-span $mode test"; cat "$OUT/err"
             failures=$((failures + 1))
         fi
+        # The attach handoff: the five-minute "Preparing shaders" hang. Ready is
+        # the worker having finished, so it has to end the wait loop; the loop
+        # formerly tested `state != Working && state != Ready` and spun on a scene
+        # that had been ready for 295 seconds. Also pins the meter's arithmetic,
+        # which the progress bar fills from.
+        if "$CXX" -std=c++23 -O1 -g "${sanitize[@]}" -Isrc \
+                src/tests/scene_attach_test.cpp \
+                -o "$OUT/scene-attach-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/scene-attach-$mode"; then
+            echo "  ok   scene-attach $mode handoff tests"
+        else
+            echo "  FAIL scene-attach $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
         # The ELF header-table bounds check. This is the regression test for the
         # std::bad_alloc that arrived before eboot.bin loaded: a header count read
         # out of the file sized a vector before anything validated it.

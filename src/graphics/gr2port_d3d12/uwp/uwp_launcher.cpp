@@ -16,6 +16,7 @@
 #include "common/uwp_fs.h"
 #include "imgui/imgui_texture.h"
 #include "imgui/renderer/font_stack.h"
+#include "graphics/gr2port_d3d12/scene_attach.h"
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <winrt/Windows.Foundation.h>
@@ -26,6 +27,7 @@
 #include <winrt/Windows.UI.Core.h>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <thread>
@@ -36,6 +38,8 @@
 
 namespace Gr2Port::Uwp {
 using namespace winrt::Windows::Storage;
+using Gr2Port::Uwp::Theme::Hex;
+using Gr2Port::Uwp::Theme::WithAlpha;
 using winrt::Windows::Foundation::AsyncStatus;
 namespace {
 constexpr wchar_t Token[] = L"gr2-dump";
@@ -52,6 +56,9 @@ struct LauncherFonts {
     ImFont* body = nullptr;
     ImFont* title = nullptr;
     ImFont* hint = nullptr;
+    /// The hero title: rasterised at its drawn size (60 px) rather than scaled up
+    /// from the 48 px title, so the largest text on screen is also the sharpest.
+    ImFont* hero = nullptr;
 };
 
 LauncherFonts LoadLauncherFonts(ImGuiIO& io) {
@@ -64,10 +71,136 @@ LauncherFonts LoadLauncherFonts(ImGuiIO& io) {
     // font would turn the first frame's atlas build into seconds of work.
     fonts.body = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kBodyTextPx, 0, cfg, false);
     fonts.title = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kTitleTextPx, 0, cfg, false);
+    fonts.hero = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, 60.0f, 0, cfg, false);
     fonts.hint = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kHintTextPx, 0, cfg, false);
     io.FontDefault = fonts.body;
     io.FontGlobalScale = 1.0f;
     return fonts;
+}
+
+// --- Key art --------------------------------------------------------------
+//
+// Gravity Rush 2's own key art, if the dump has it: sce_sys/pic1.png sits beside
+// param.sfo in every retail dump and is the same image the console's own home
+// screen shows. Using it is the difference between a launcher that looks like it
+// belongs to the game and one that looks like a test harness.
+//
+// Decoded once, into a texture the ImGui texture cache holds for the launcher's
+// lifetime. A missing or unreadable file is not an error: the backdrop falls back
+// to the painted gradient below, which is why every draw path here works with
+// `art == nullptr`.
+
+struct KeyArt {
+    ImGui::RefCountedTexture texture;
+    int width = 0;
+    int height = 0;
+
+    [[nodiscard]] bool Valid() const {
+        const auto image = texture.GetTexture();
+        return image.im_id != nullptr && image.width > 0;
+    }
+    [[nodiscard]] ImTextureID Id() const { return texture.GetTexture().im_id; }
+};
+
+/// Where the art lives: `sce_sys/pic1.png` beside `param.sfo`, the same file the
+/// console's own home screen shows. Read through GameCheck::Files(), which is the
+/// one code path that knows about the dump's folders, archives and the update's
+/// override order.
+///
+/// A missing or undecodable file is not an error. Every draw path below works
+/// with an empty KeyArt and falls back to the painted backdrop, so a dump without
+/// art still gets the full launcher.
+KeyArt LoadKeyArt() {
+    KeyArt art;
+    for (auto& bytes : GameCheck::Files("sce_sys/pic1.png")) {
+        if (bytes.empty()) {
+            continue;
+        }
+        auto texture = ImGui::RefCountedTexture::DecodePngTexture(std::move(bytes));
+        const auto image = texture.GetTexture();
+        if (image.im_id == nullptr || image.width == 0 || image.height == 0) {
+            continue;
+        }
+        art.texture = std::move(texture);
+        art.width = static_cast<int>(image.width);
+        art.height = static_cast<int>(image.height);
+        Blackbox::Milestone("launcher key art: sce_sys/pic1.png decoded");
+        return art;
+    }
+    Blackbox::Milestone("launcher key art: no sce_sys/pic1.png in the dump; using the painted "
+                        "backdrop");
+    return art;
+}
+
+// --- The 10-foot background ------------------------------------------------
+//
+// Gravity Rush 2 is a sunlit Art-Nouveau city hanging under an indigo sky, so the
+// backdrop is that: deep indigo at the top, a warm amber bloom low and to the
+// right where the sun sits, and a vignette at the edges so the eye stays in the
+// middle. Drawn with the window draw list, so it costs no assets and is identical
+// on every launch -- the key art, when present, replaces it and gets the same
+// scrim so the text contrast does not depend on the picture.
+void DrawBackdrop(ImDrawList* draw, ImVec2 size, const KeyArt& art) {
+    const auto& t = Theme::GravityRush;
+    const ImU32 top = ImGui::ColorConvertFloat4ToU32(Hex(0x0A0D20));
+    const ImU32 bottom = ImGui::ColorConvertFloat4ToU32(Hex(0x1A1430));
+    // Vertical gradient, in ~24 px bands: a per-pixel ramp would be prettier and
+    // would also be 1080 draw commands a frame.
+    constexpr float band = 24.0f;
+    for (float y = 0.0f; y < size.y; y += band) {
+        const float k = y / size.y;
+        const ImU32 color = ImGui::ColorConvertFloat4ToU32(
+            ImVec4(ImGui::ColorConvertU32ToFloat4(top).x * (1.0f - k) +
+                       ImGui::ColorConvertU32ToFloat4(bottom).x * k,
+                   ImGui::ColorConvertU32ToFloat4(top).y * (1.0f - k) +
+                       ImGui::ColorConvertU32ToFloat4(bottom).y * k,
+                   ImGui::ColorConvertU32ToFloat4(top).z * (1.0f - k) +
+                       ImGui::ColorConvertU32ToFloat4(bottom).z * k,
+                   1.0f));
+        draw->AddRectFilled(ImVec2(0.0f, y), ImVec2(size.x, std::min(y + band, size.y)), color);
+    }
+
+    // The sun: three concentric warm discs, low and right, behind everything.
+    const ImVec2 sun(size.x * 0.74f, size.y * 0.62f);
+    draw->AddCircleFilled(sun, size.y * 0.34f,
+                          ImGui::ColorConvertFloat4ToU32(WithAlpha(t.accent, 0.055f)), 64);
+    draw->AddCircleFilled(sun, size.y * 0.20f,
+                          ImGui::ColorConvertFloat4ToU32(WithAlpha(t.accent, 0.07f)), 64);
+    draw->AddCircleFilled(sun, size.y * 0.10f,
+                          ImGui::ColorConvertFloat4ToU32(WithAlpha(t.accent, 0.10f)), 64);
+
+    if (art.Valid()) {
+        // Full-bleed, aspect-preserved, anchored so the picture's own composition
+        // stays centred rather than stretched to the panel.
+        const float scale = std::max(size.x / static_cast<float>(art.width),
+                                     size.y / static_cast<float>(art.height));
+        const ImVec2 drawn(size.x * scale * 0.0f + art.width * scale,
+                           art.height * scale);
+        const ImVec2 origin((size.x - drawn.x) * 0.5f, (size.y - drawn.y) * 0.5f);
+        draw->AddImage(art.Id(), origin, ImVec2(origin.x + drawn.x, origin.y + drawn.y));
+        // The scrim. Without it a bright passage of the art sits directly under
+        // 26 px body text and the contrast guarantee is gone.
+        draw->AddRectFilledMultiColor(
+            ImVec2(0.0f, 0.0f), size, ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.62f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.62f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.86f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.86f)));
+        // And the left-to-right ramp that keeps the first column readable.
+        draw->AddRectFilledMultiColor(
+            ImVec2(0.0f, 0.0f), ImVec2(size.x * 0.62f, size.y),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.80f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.0f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.0f)),
+            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.bg, 0.80f)));
+    }
+
+    // Vignette: four soft bands rather than a shader.
+    const ImU32 edge = ImGui::ColorConvertFloat4ToU32(WithAlpha(Hex(0x05060F), 0.55f));
+    const ImU32 clear = ImGui::ColorConvertFloat4ToU32(WithAlpha(Hex(0x05060F), 0.0f));
+    const float v = size.y * 0.16f;
+    draw->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(size.x, v), edge, edge, clear, clear);
+    draw->AddRectFilledMultiColor(ImVec2(0, size.y - v), ImVec2(size.x, size.y), clear, clear,
+                                  edge, edge);
 }
 
 std::string ReadTextFile(const std::filesystem::path& file_path) {
@@ -113,81 +246,206 @@ struct ActionRow {
 
 // --- Drawing ---------------------------------------------------------------
 //
-// One borderless page the size of the canvas, with everything inside the 5% safe
-// margins: a title block, a status card, the action list, and the hint bar.
+// One full-bleed page: the backdrop, then a left-hand column inside the 5% TV safe
+// margins holding the hero title, the status panel, the action list and the
+// progress meter, and one hint bar along the bottom safe margin.
+//
+// The column is left-weighted on purpose. A 10-foot layout puts what the player
+// is reading on the left and lets the art breathe on the right, and every line of
+// text here is inside the safe area rather than near an edge.
 
-void BeginPage(ImGuiIO& io) {
+/// The launcher's type sizes on the 1920x1080 canvas. The title is 60 px because
+/// the design reference's hero range is 56-64: large enough to read from a sofa
+/// across a room, and still one line at this width.
+struct Layout {
+    static constexpr float kHeroPx = 60.0f;
+    static constexpr float kSubPx = 26.0f;
+    static constexpr float kSectionPx = 30.0f;
+    static constexpr float kColumnX = Theme::kSafeMarginX;
+    static constexpr float kColumnW = Theme::kCanvasWidth * 0.46f;
+    static constexpr float kPanelW = kColumnW;
+    static constexpr float kHintRowY = Theme::kCanvasHeight - Theme::kSafeMarginY - 56.0f;
+};
+
+void BeginPage(const ImVec2 size, const KeyArt& art) {
+    ImDrawList* background = ImGui::GetBackgroundDrawList();
+    DrawBackdrop(background, size, art);
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                        ImVec2(Theme::kSafeMarginX, Theme::kSafeMarginY));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
     ImGui::Begin("Gravity Rush 2 - Xbox Dev Mode", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                     ImGuiWindowFlags_NoNavFocus);
+                     ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground);
+    // Everything below positions itself from these margins.
+    ImGui::SetCursorPos(ImVec2(Layout::kColumnX, Theme::kSafeMarginY));
 }
 
 void EndPage() {
     ImGui::End();
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
 }
 
-void DrawHeader(const LauncherFonts& fonts) {
+/// The hero title and the one-line subtitle under it. Drawn with the draw list
+/// rather than as widgets so the tracking and the drop shadow are ours: white
+/// text over a photograph needs a shadow to hold its contrast.
+void DrawHero(const LauncherFonts& fonts, ImVec2 origin, float width) {
     const auto& t = Theme::GravityRush;
-    ImGui::PushFont(fonts.title, Theme::kTitleTextPx);
-    ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
-    ImGui::TextUnformatted("GRAVITY RUSH 2");
-    ImGui::PopStyleColor();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImGui::PushFont(fonts.hero, Layout::kHeroPx);
+    const char* title = "GRAVITY RUSH 2";
+    const ImVec2 size = ImGui::CalcTextSize(title);
+    // A soft shadow, then the text. The accent rule under it is the Art-Nouveau
+    // gesture the game's own menus use.
+    draw->AddText(ImVec2(origin.x + 3.0f, origin.y + 4.0f),
+                  ImGui::ColorConvertFloat4ToU32(WithAlpha(Hex(0x05060F), 0.75f)), title);
+    draw->AddText(origin, ImGui::ColorConvertFloat4ToU32(t.text_primary), title);
+    const float rule_y = origin.y + size.y + 18.0f;
+    draw->AddRectFilled(ImVec2(origin.x, rule_y), ImVec2(origin.x + std::min(width, 220.0f),
+                                                          rule_y + 4.0f),
+                        ImGui::ColorConvertFloat4ToU32(t.accent), 2.0f);
     ImGui::PopFont();
+
+    ImGui::PushFont(fonts.body, Layout::kSubPx);
     ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, rule_y + 20.0f));
     ImGui::TextUnformatted("GR2port  -  Xbox Dev Mode");
     ImGui::PopStyleColor();
-
-    // The console model, on the title line at the right margin.
-    const char* tier = Session::ConsoleTierName();
-    const ImVec2 size = ImGui::CalcTextSize(tier);
-    ImGui::GetWindowDrawList()->AddText(
-        ImVec2(Theme::kCanvasWidth - Theme::kSafeMarginX - size.x,
-               Theme::kSafeMarginY + (Theme::kTitleTextPx - size.y) * 0.5f),
-        ImGui::ColorConvertFloat4ToU32(t.text_muted), tier);
+    ImGui::PopFont();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, rule_y + 20.0f + 44.0f));
 }
 
-void DrawStatusCard(const LauncherFonts& fonts, const std::string& status,
-                    const std::string& folder, const std::string& log_url) {
+/// A left-column panel with a heading and body text.
+///
+/// `heading` is a label the panel owns ("STATUS", "FOLDER"); the body is never
+/// truncated. The old banner passed its progress line into the "Folder:" slot,
+/// which is what produced "Folder: Preparing shad" on the TV: the field was sized
+/// for a path and the text was a sentence. Nothing here shares a field between
+/// two meanings.
+void DrawPanel(ImVec2 origin, float width, const char* heading, const std::string& body,
+               bool is_error) {
     const auto& t = Theme::GravityRush;
-    const float width = Theme::kCanvasWidth - Theme::kSafeMarginX * 2.0f;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface);
-    ImGui::PushStyleColor(ImGuiCol_Border, t.border);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 20.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    if (ImGui::BeginChild("##status_card", ImVec2(width, 220.0f), ImGuiChildFlags_Borders)) {
-        ImGui::PushFont(fonts.body, Theme::kBodyTextPx);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 64.0f);
-        ImGui::TextUnformatted(status.c_str());
-        if (!folder.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
-            ImGui::TextUnformatted(("Folder: " + folder).c_str());
-            ImGui::PopStyleColor();
-        }
-        if (!log_url.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
-            ImGui::TextUnformatted(("Logs: " + log_url).c_str());
-            ImGui::PopStyleColor();
-        }
-        ImGui::PopTextWrapPos();
-        ImGui::PopFont();
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    // Measure first: the panel is as tall as its text, so a long status wraps
+    // instead of clipping.
+    ImGui::PushFont(ImGui::GetIO().FontDefault, Layout::kSubPx);
+    const float wrap = width - 56.0f;
+    const float text_h = ImGui::CalcTextSize(body.c_str(), nullptr, false, wrap).y;
+    const float heading_h = 22.0f;
+    const float height = 28.0f + heading_h + 10.0f + text_h + 28.0f;
+    ImGui::PopFont();
+
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height),
+                        ImGui::ColorConvertFloat4ToU32(WithAlpha(t.surface, 0.86f)), 18.0f);
+    draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
+                  ImGui::ColorConvertFloat4ToU32(WithAlpha(is_error ? t.danger : t.border, 0.9f)),
+                  18.0f, 0, 1.5f);
+    // A 3 px accent spine on the leading edge, the console's own card motif.
+    draw->AddRectFilled(ImVec2(origin.x, origin.y + 14.0f),
+                        ImVec2(origin.x + 3.0f, origin.y + height - 14.0f),
+                        ImGui::ColorConvertFloat4ToU32(is_error ? t.danger : t.accent), 2.0f);
+
+    ImGui::PushFont(ImGui::GetIO().FontDefault, Layout::kSubPx);
+    ImGui::PushStyleColor(ImGuiCol_Text, is_error ? t.danger : t.accent);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 28.0f, origin.y + 28.0f));
+    ImGui::TextUnformatted(heading);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 28.0f, origin.y + 28.0f + heading_h + 10.0f));
+    ImGui::PushTextWrapPos(origin.x + 28.0f + wrap);
+    ImGui::TextUnformatted(body.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::PopStyleColor(2);
+    ImGui::PopFont();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + 24.0f));
 }
 
-void DrawActionList(const LauncherFonts& fonts, const ActionRow* rows, int count, int focus) {
-    ImGui::PushFont(fonts.body, Theme::kBodyTextPx);
-    const float width = Theme::kCanvasWidth - Theme::kSafeMarginX * 2.0f;
+/// The shader-preparation meter: a real progress bar with the live count beside
+/// it, drawn from the same numbers the bar fills from.
+void DrawProgressPanel(ImVec2 origin, float width, const Attach::ShaderProgress& progress) {
+    const auto& t = Theme::GravityRush;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    constexpr float height = 152.0f;
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height),
+                        ImGui::ColorConvertFloat4ToU32(WithAlpha(t.surface, 0.86f)), 18.0f);
+    draw->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
+                  ImGui::ColorConvertFloat4ToU32(WithAlpha(t.border, 0.9f)), 18.0f, 0, 1.5f);
+
+    ImGui::PushFont(ImGui::GetIO().FontDefault, Layout::kSubPx);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 28.0f, origin.y + 24.0f));
+    ImGui::TextUnformatted("PREPARING SHADERS");
+    ImGui::PopStyleColor();
+
+    // The count on the right of the same line, tabular: a right-aligned block that
+    // does not reflow as the digits change. This is the live number the reference
+    // asks for -- "42 / 185 (23%)" -- and it is the one the player watches.
+    char counted[64];
+    const int percent = progress.Percent();
+    if (percent >= 0) {
+        std::snprintf(counted, sizeof(counted), "%d / %d   (%d%%)", progress.ClampedCompleted(),
+                      progress.total, percent);
+    } else {
+        std::snprintf(counted, sizeof(counted), "%d", progress.ClampedCompleted());
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_primary);
+    const ImVec2 counted_size = ImGui::CalcTextSize(counted);
+    ImGui::SetCursorScreenPos(
+        ImVec2(origin.x + width - 28.0f - counted_size.x, origin.y + 24.0f));
+    ImGui::TextUnformatted(counted);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    // The bar itself.
+    const ImVec2 bar(origin.x + 28.0f, origin.y + 78.0f);
+    const float bar_w = width - 56.0f;
+    constexpr float bar_h = 12.0f;
+    draw->AddRectFilled(bar, ImVec2(bar.x + bar_w, bar.y + bar_h),
+                        ImGui::ColorConvertFloat4ToU32(WithAlpha(Hex(0x0A0D20), 0.85f)), bar_h * 0.5f);
+    float filled = 0.0f;
+    if (percent >= 0) {
+        filled = bar_w * static_cast<float>(percent) / 100.0f;
+    }
+    if (filled > 0.0f) {
+        draw->AddRectFilled(bar, ImVec2(bar.x + filled, bar.y + bar_h),
+                            ImGui::ColorConvertFloat4ToU32(t.accent), bar_h * 0.5f);
+        // A bright cap on the leading edge, so the eye has somewhere to land.
+        if (filled >= bar_h) {
+            draw->AddCircleFilled(ImVec2(bar.x + filled - bar_h * 0.5f, bar.y + bar_h * 0.5f),
+                                  bar_h * 0.75f,
+                                  ImGui::ColorConvertFloat4ToU32(Hex(0xFFE3A3)), 24);
+        }
+    } else {
+        // No total to divide by: a pulse, so the meter still reads as "working"
+        // rather than as a stalled bar.
+        const float phase = static_cast<float>(ImGui::GetTime()) * 0.6f;
+        const float sweep = std::fmod(phase, 1.0f);
+        const float pulse_w = bar_w * 0.22f;
+        const float x = bar.x + (bar_w - pulse_w) * sweep;
+        draw->AddRectFilled(ImVec2(x, bar.y), ImVec2(x + pulse_w, bar.y + bar_h),
+                            ImGui::ColorConvertFloat4ToU32(WithAlpha(t.accent, 0.85f)),
+                            bar_h * 0.5f);
+    }
+
+    ImGui::PushFont(ImGui::GetIO().FontDefault, Theme::kHintTextPx);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 28.0f, origin.y + 106.0f));
+    ImGui::TextUnformatted(
+        "The launcher stays responsive. Each pipeline is compiled once and cached for this "
+        "session.");
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + 24.0f));
+}
+
+void DrawActionList(const LauncherFonts& fonts, const ActionRow* rows, int count, int focus,
+                    float width) {
+    ImGui::PushFont(fonts.body, Layout::kSubPx);
     for (int i = 0; i < count; ++i) {
         Theme::DrawActionRow(Theme::GravityRush, rows[i].label, i == focus, true, width, 72.0f);
         ImGui::Dummy(ImVec2(0.0f, 12.0f));
@@ -195,43 +453,86 @@ void DrawActionList(const LauncherFonts& fonts, const ActionRow* rows, int count
     ImGui::PopFont();
 }
 
+/// The single bottom button-hint bar, inside the bottom safe margin.
 void DrawHints(const LauncherFonts& fonts, const Theme::Hint* hints, int count) {
     ImGui::PushFont(fonts.hint, Theme::kHintTextPx);
     Theme::DrawHintBar(Theme::GravityRush, hints, count);
     ImGui::PopFont();
 }
 
-void RenderLauncherFrame(ImGuiIO& io, const LauncherFonts& fonts, const std::string& status,
-                         const std::string& folder, const std::string& log_url,
-                         const ActionRow* rows, int row_count, int focus,
-                         const Theme::Hint* hints, int hint_count) {
+/// The frame every non-interactive launcher state draws: the backdrop, the hero
+/// title, one panel of body text, and the hint bar. Used for the first frame, the
+/// shader meter, and the failure notice, so no state can drift into its own
+/// layout and no state can pass text through a field meant for something else.
+/// Starts a page: backdrop, full-bleed transparent window, hero title. Every
+/// frame the launcher draws begins here, so the title, the safe margins and the
+/// background cannot differ between states.
+void BeginFrame(ImGuiIO& io, const LauncherFonts& fonts, const KeyArt& art) {
     io.DisplaySize = ImVec2(Theme::kCanvasWidth, Theme::kCanvasHeight);
     io.DeltaTime = 1.f / 60.f;
     ImGui::NewFrame();
-    BeginPage(io);
-    DrawHeader(fonts);
-    ImGui::Dummy(ImVec2(0.0f, 24.0f));
-    DrawStatusCard(fonts, status, folder, log_url);
-    ImGui::Dummy(ImVec2(0.0f, 24.0f));
-    DrawActionList(fonts, rows, row_count, focus);
+    BeginPage(io.DisplaySize, art);
+    DrawHero(fonts, ImVec2(Layout::kColumnX, Theme::kSafeMarginY), Layout::kPanelW);
+}
+
+void FinishFrame(const LauncherFonts& fonts, const Theme::Hint* hints, int hint_count) {
     DrawHints(fonts, hints, hint_count);
     EndPage();
     ImGui::Render();
     ImGuiRelay::Capture(*ImGui::GetDrawData());
 }
 
-void RenderBannerFrame(ImGuiIO& io, const LauncherFonts& fonts, const char* headline,
-                       const char* detail) {
-    io.DisplaySize = ImVec2(Theme::kCanvasWidth, Theme::kCanvasHeight);
-    io.DeltaTime = 1.f / 60.f;
-    ImGui::NewFrame();
-    BeginPage(io);
-    DrawHeader(fonts);
-    ImGui::Dummy(ImVec2(0.0f, 24.0f));
-    DrawStatusCard(fonts, headline, detail != nullptr ? detail : "", "");
-    EndPage();
-    ImGui::Render();
-    ImGuiRelay::Capture(*ImGui::GetDrawData());
+/// The launcher's interactive page: status panel, folder, the action list and the
+/// one hint bar.
+void RenderLauncherFrame(ImGuiIO& io, const LauncherFonts& fonts, const KeyArt& art,
+                         const std::string& status, const std::string& folder,
+                         const std::string& log_url, const ActionRow* rows, int row_count,
+                         int focus, const Theme::Hint* hints, int hint_count) {
+    BeginFrame(io, fonts, art);
+    ImVec2 cursor = ImGui::GetCursorScreenPos();
+    // The status card leads with what the player must read, then the two facts
+    // that help when something is wrong: which folder, and where the logs are.
+    // Each has its own panel and its own heading; none shares a field.
+    DrawPanel(cursor, Layout::kPanelW, "STATUS", status, /*is_error=*/false);
+    if (!folder.empty()) {
+        DrawPanel(ImGui::GetCursorScreenPos(), Layout::kPanelW, "FOLDER", folder, false);
+    }
+    if (!log_url.empty()) {
+        DrawPanel(ImGui::GetCursorScreenPos(), Layout::kPanelW, "LOGS OVER WI-FI", log_url,
+                  false);
+    }
+    cursor = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(ImVec2(cursor.x, cursor.y));
+    if (row_count > 0) {
+        DrawActionList(fonts, rows, row_count, focus, Layout::kPanelW);
+    }
+    FinishFrame(fonts, hints, hint_count);
+}
+
+/// A non-interactive page: a heading, one body line, and the hint bar. Used for
+/// the first frame and for a launch that failed. `headline` names the state; the
+/// body is never truncated and never shares the heading's line.
+void RenderNoticeFrame(ImGuiIO& io, const LauncherFonts& fonts, const KeyArt& art,
+                       const char* headline, const std::string& body, bool is_error) {
+    BeginFrame(io, fonts, art);
+    DrawPanel(ImGui::GetCursorScreenPos(), Layout::kPanelW, headline, body, is_error);
+    const Theme::Hint hints[] = {
+        {"B", Theme::kGlyphB, "Back"},
+    };
+    FinishFrame(fonts, hints, 1);
+}
+
+/// The shader-preparation page: the live meter, and nothing that looks like it
+/// has stopped. This is the frame the player watches for a minute, so it is a
+/// real page rather than a banner with a line of text in the folder slot.
+void RenderShaderPrepFrame(ImGuiIO& io, const LauncherFonts& fonts, const KeyArt& art,
+                           const Attach::ShaderProgress& progress) {
+    BeginFrame(io, fonts, art);
+    DrawProgressPanel(ImGui::GetCursorScreenPos(), Layout::kPanelW, progress);
+    const Theme::Hint hints[] = {
+        {"B", Theme::kGlyphB, "Cancel and return"},
+    };
+    FinishFrame(fonts, hints, 1);
 }
 
 // --- Finding the game ------------------------------------------------------
@@ -322,12 +623,16 @@ bool ConsoleSession() {
         io.BackendRendererName = "GR2port D3D12 launcher";
         io.BackendFlags |=
             ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures;
-        const LauncherFonts fonts = LoadLauncherFonts(io);
         Theme::ApplyImGuiStyle(Theme::GravityRush);
+        const LauncherFonts fonts = LoadLauncherFonts(io);
+        // The dump's own key art, decoded once. Empty is a supported state: the
+        // painted backdrop draws instead.
+        const KeyArt key_art = LoadKeyArt();
 
-        RenderBannerFrame(io, fonts, "Initializing the console session...",
+        RenderNoticeFrame(io, fonts, key_art, "STARTING",
                           "Presenting the first frame before probing USB storage and user "
-                          "settings.");
+                          "settings.",
+                          /*is_error=*/false);
         if (!PumpConsoleEvents()) {
             return true;
         }
@@ -423,7 +728,7 @@ bool ConsoleSession() {
                     {"Y", Theme::kGlyphY, "Export logs"},
                     {"B", Theme::kGlyphB, "Continue"},
                 };
-                RenderLauncherFrame(io, fonts, safe_status, "", log_url, safe_rows,
+                RenderLauncherFrame(io, fonts, key_art, safe_status, "", log_url, safe_rows,
                                     safe_row_count, safe_focus, safe_hints, 3);
                 if (!PumpConsoleEvents()) {
                     break;
@@ -677,10 +982,11 @@ bool ConsoleSession() {
                                     "user data folder lock acquired; attaching D3D12 scene "
                                     "before boot");
                                 launch = *game;
-                                RenderBannerFrame(
-                                    io, fonts, "Launching Gravity Rush 2...",
+                                RenderNoticeFrame(
+                                    io, fonts, key_art, "LAUNCHING",
                                     "Allocating the D3D12 scene arenas, then creating the "
-                                    "pipelines.");
+                                    "pipelines.",
+                                    /*is_error=*/false);
                                 PumpConsoleEvents();
 
                                 // The scene is attached here, not after this loop, for two
@@ -696,33 +1002,25 @@ bool ConsoleSession() {
                                         "scene storage attachment failed before guest startup");
                                     break;
                                 }
+                                // The exit test is ClassifyAttachState(), not an
+                                // inline comparison. The version this replaces
+                                // tested `state != Working && state != Ready` and
+                                // so treated Ready -- the worker having finished --
+                                // as a reason to keep waiting: the banner spun for
+                                // five minutes on a scene that was ready after 75
+                                // seconds. See scene_attach.h.
                                 bool reported = false;
-                                bool failed = false;
+                                Attach::AttachStep step = Attach::AttachStep::KeepPresenting;
                                 while (SessionRunning()) {
                                     int created = 0, total = 0;
                                     const auto state =
                                         Renderer::SceneAttachmentProgress(&created, &total);
-                                    if (state != Renderer::SceneAttachmentState::Working &&
-                                        state != Renderer::SceneAttachmentState::Ready) {
-                                        failed = state == Renderer::SceneAttachmentState::Failed;
+                                    step = Attach::ClassifyAttachState(state);
+                                    if (step != Attach::AttachStep::KeepPresenting) {
                                         break;
                                     }
-                                    char progress[192];
-                                    if (total > 0) {
-                                        std::snprintf(
-                                            progress, sizeof(progress),
-                                            "Preparing shaders (%d/%d). The launcher stays "
-                                            "responsive while the D3D12 pipelines are created.",
-                                            created < total ? created : total, total);
-                                    } else {
-                                        std::snprintf(progress, sizeof(progress),
-                                                      "Preparing shaders (%d). The launcher stays "
-                                                      "responsive while the D3D12 pipelines are "
-                                                      "created.",
-                                                      created);
-                                    }
-                                    RenderBannerFrame(io, fonts, "Preparing Gravity Rush 2...",
-                                                      progress);
+                                    const Attach::ShaderProgress progress{created, total};
+                                    RenderShaderPrepFrame(io, fonts, key_art, progress);
                                     if (!reported) {
                                         reported = true;
                                         Blackbox::Milestone(
@@ -735,15 +1033,18 @@ bool ConsoleSession() {
                                     if (!PumpConsoleEvents()) {
                                         break;
                                     }
-                                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                                    std::this_thread::sleep_for(
+                                        std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
                                 }
-                                if (failed || !Renderer::FinishSceneAttachment()) {
+                                Blackbox::Milestone("banner loop exited");
+                                if (step != Attach::AttachStep::Finish ||
+                                    !Renderer::FinishSceneAttachment()) {
                                     status = "The D3D12 scene could not be initialized.";
                                     Blackbox::Milestone(
                                         "D3D12 scene initialization failed before guest startup");
                                     launch.reset();
-                                    RenderBannerFrame(io, fonts, "Launch failed",
-                                                      status.c_str());
+                                    RenderNoticeFrame(io, fonts, key_art, "LAUNCH FAILED",
+                                                      status, /*is_error=*/true);
                                     PumpConsoleEvents();
                                     break;
                                 }
@@ -817,8 +1118,8 @@ bool ConsoleSession() {
             const Theme::Hint* hints = game ? game_hints : browse_hints;
             const int hint_count = game ? 5 : 4;
             // A fixed logical launcher canvas is scaled to the actual RTV by the relay.
-            RenderLauncherFrame(io, fonts, status, selected.string(), log_url, rows.data(),
-                                row_count, focus, hints, hint_count);
+            RenderLauncherFrame(io, fonts, key_art, status, selected.string(), log_url,
+                                rows.data(), row_count, focus, hints, hint_count);
 
             if (!PumpConsoleEvents()) {
                 break;
@@ -838,7 +1139,8 @@ bool ConsoleSession() {
             Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
             return false;
         }
-        Blackbox::Milestone("D3D12 scene initialized; validated dump handed to Core::Emulator::Run");
+        Blackbox::Milestone(
+            "handing dump to Core::Emulator::Run (scene ready, banner loop exited)");
         Session::ArmBootGuard("game_boot");
         if (!BootConsoleGame(*launch)) {
             Blackbox::Milestone("console emulator refused the selected dump before guest startup");

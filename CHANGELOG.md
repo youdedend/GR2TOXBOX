@@ -17,6 +17,58 @@ Series X|S.
 
 ### Fixed
 
+- **Xbox: the launcher no longer waits five minutes for a scene that is already
+  built** (`src/graphics/gr2port_d3d12/scene_attach.h`,
+  `src/graphics/gr2port_d3d12/uwp/uwp_launcher.cpp`,
+  `src/graphics/gr2port_d3d12/backend_surface.cpp`). On the Series S the boot log
+  printed `scene renderers ready (all pipelines created)` at `t=74953ms` and then
+  nothing until `t=370734ms`, when the console suspended the idle app: 295 seconds
+  staring at a "Preparing shaders" banner for a scene that had been ready since
+  the first of them.
+
+  The wait loop tested `state != Working && state != Ready`, so the state that
+  means *finished* was a reason to keep waiting. The state it did break on,
+  `Complete`, is published inside `FinishSceneAttachment()` -- which runs after
+  the loop. The loop could therefore never observe a reason to stop.
+
+  Waiting is now one testable decision, `Attach::ClassifyAttachState()`: `Working`
+  keeps presenting, `Ready` and `Complete` finish, `Failed` and (never started)
+  `Idle` abort. `Idle` aborts rather than waits, because waiting for a worker that
+  was never started is the same hang in a different state. `scene_attach_test.cpp`
+  (35 checks, run by `local_precheck.sh` in both plain and ASan/UBSan builds)
+  drives the exact sequence from the log and asserts the loop ends on `Ready` --
+  and that the old rule does not.
+
+  The attach handoff now logs a flushed breadcrumb at every step, so the next
+  report of this shape says where it stopped instead of leaving a 295-second gap:
+  `attach worker entered`, `attach worker exiting`, `banner loop exited`,
+  `attach finish: joining the worker`, `attach finish: worker joined`,
+  `PublishAttachedScene begin`, `PublishAttachedScene done`, and (in
+  `Core::Emulator::Run`) `handing dump to Core::Emulator::Run`.
+
+- **Xbox: the launcher is a 10-foot page, not a banner**
+  (`src/graphics/gr2port_d3d12/uwp/uwp_launcher.cpp`, `src/uwp/xbox_ui_theme.h`).
+  The shader-preparation screen printed `Folder: Preparing shad` on the TV: the
+  progress sentence was passed as `DrawStatusCard`'s **folder** argument, and the
+  220 px card clipped it mid-word. Three separate changes:
+
+  * The progress line is its own page -- a real animated bar with the live count
+    beside it (`Preparing shaders  42 / 185  (23%)`), clamped so the process-wide
+    pipeline count can never show more than 100%, and a pulse when the build has
+    no shader count to divide by. The launcher's own text never travels through a
+    field named for something else, and no body text is clipped: every panel
+    measures its wrapped text before it draws.
+  * The page has a backdrop: Gravity Rush 2's own `sce_sys/pic1.png`, decoded once
+    from the dump through `GameCheck::Files()` (so the update's copy wins) and
+    drawn full-bleed under a scrim and a left-hand contrast ramp. With no dump
+    selected yet -- or a dump without art -- an Art-Nouveau amber-and-indigo
+    gradient with a low sun and a vignette draws instead.
+  * The hierarchy is the reference's: a 60 px hero title `GRAVITY RUSH 2` with an
+    accent rule (`Theme::kTitleTextPx` 48 -> 60, inside the 56-64 px range), one
+    left column inside the 5% safe margins, panels headed `STATUS`, `FOLDER` and
+    `LOGS OVER WI-FI` rather than a single card with three meanings, and exactly
+    one bottom button-hint bar.
+
 - **Xbox: the free-address search no longer asks for fourteen terabytes**
   (`src/core/reserved_span.h`, `src/core/memory.cpp`, `src/core/address_space.cpp`).
   The `std::bad_alloc` that survived the previous fix was not in the ELF loader at

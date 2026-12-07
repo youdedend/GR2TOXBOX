@@ -1730,6 +1730,17 @@ if (TARGET Boost::headers)
     target_link_libraries(xbox_reserved_span_selftest PRIVATE Boost::headers)
 endif()
 
+# The attach handoff: the regression test for the five-minute "Preparing
+# shaders" hang on the Series S, where the launcher waited for a scene that had
+# already been built. Header-only, no device needed: the state machine and the
+# meter are values (src/graphics/gr2port_d3d12/scene_attach.h).
+add_executable(xbox_scene_attach_selftest
+    src/tests/scene_attach_test.cpp
+)
+target_include_directories(xbox_scene_attach_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
 # The ELF header-table bounds check: the regression test for the Series S
 # std::bad_alloc that arrived before eboot.bin loaded. A header count from the
 # file must be validated against the file's size before it is used to size a
@@ -1824,6 +1835,7 @@ include(CTest)
 if (BUILD_TESTING)
     add_test(NAME xbox_gamepad_feel COMMAND xbox_gamepad_feel_selftest)
     add_test(NAME xbox_reserved_span COMMAND xbox_reserved_span_selftest)
+    add_test(NAME xbox_scene_attach COMMAND xbox_scene_attach_selftest)
     add_test(NAME xbox_elf_header_bounds COMMAND xbox_elf_header_bounds_selftest)
     add_test(NAME xbox_hardware_tier COMMAND xbox_hardware_tier_selftest)
     add_test(NAME xbox_memory_budget COMMAND xbox_memory_budget_selftest)
