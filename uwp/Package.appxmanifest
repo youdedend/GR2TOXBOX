@@ -50,7 +50,7 @@
   <Properties>
     <DisplayName>Gravity Rush 2 (Xbox)</DisplayName>
     <PublisherDisplayName>GR2toXBOX contributors</PublisherDisplayName>
-    <Logo>Assets\StoreLogo.png</Logo>
+    <Logo>Assets\StoreLogo.scale-200.png</Logo>
   </Properties>
 
   <Dependencies>
@@ -96,15 +96,15 @@
                  EntryPoint="GR2port.App">
       <uap:VisualElements
         DisplayName="Gravity Rush 2"
-        Description="Unofficial native Direct3D 12 port of Gravity Rush 2 for Xbox Series X|S."
-        BackgroundColor="#14161A"
-        Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png">
+        Description="Gravity Rush 2 - Xbox Series X|S. Unofficial native Direct3D 12 port."
+        BackgroundColor="#0A0D18"
+        Square150x150Logo="Assets\Square150x150Logo.scale-200.png"
+        Square44x44Logo="Assets\Square44x44Logo.scale-200.png">
         <uap:DefaultTile
-          Wide310x150Logo="Assets\Square310x150Logo.png"
-          Square71x71Logo="Assets\Square44x44Logo.png"
-          Square310x310Logo="Assets\Square150x150Logo.png" />
-        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+          Wide310x150Logo="Assets\Wide310x150Logo.scale-200.png"
+          Square71x71Logo="Assets\Square44x44Logo.scale-200.png"
+          Square310x310Logo="Assets\Square310x310Logo.scale-200.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.scale-200.png" BackgroundColor="#0A0D18" />
       </uap:VisualElements>
 
     </Application>

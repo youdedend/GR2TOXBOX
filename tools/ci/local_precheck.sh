@@ -36,6 +36,11 @@ fi
 DEPS_ROOT=${GR2_DEPS_ROOT:-externals}
 FMT_INCLUDE="$DEPS_ROOT/fmt/include"
 SPDLOG_INCLUDE="$DEPS_ROOT/spdlog/include"
+# The launcher reads the emulator's own config.json through core/emulator_settings.h
+# (volume, vibration, frame rate, render size), so it needs nlohmann/json. It was
+# missing from CXXFLAGS and the launcher compiled only because nothing pulled that
+# header in before this change.
+JSON_INCLUDE="$DEPS_ROOT/json/include"
 if [ ! -d "$FMT_INCLUDE" ]; then
     echo "local_precheck: submodules are not checked out." >&2
     echo "  Set GR2_DEPS_ROOT to a directory containing pinned dependency headers." >&2
@@ -43,7 +48,7 @@ if [ ! -d "$FMT_INCLUDE" ]; then
 fi
 
 CXXFLAGS=(-std=c++23 -Wall -Wextra -Wno-unused-parameter
-          -Isrc -I"$FMT_INCLUDE" -I"$SPDLOG_INCLUDE")
+          -Isrc -I"$FMT_INCLUDE" -I"$SPDLOG_INCLUDE" -I"$JSON_INCLUDE")
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
@@ -409,8 +414,15 @@ else
     echo "  ok   src/graphics/gr2port_d3d12/uwp/uwp_main.cpp (GR2_XBOX_UWP WinRT contracts)"
 fi
 
-# Compile the entire UI-thread picker/persistence/event loop against narrow WinRT
-# signatures and the real SDL/ImGui headers; never skip the console-only source.
+# Compile the entire UI thread's launcher against narrow WinRT signatures and the
+# real SDL/ImGui headers; never skip the console-only source.
+#
+# This is the launcher's only host-side compile, and it is worth what it costs: the
+# launcher is the one file in the port that cannot be unit-tested, because every
+# line of it needs a CoreWindow. What it can do is prove that every WinRT call, every
+# <fileapifromapp.h> wrapper and every ImGui call it makes has the shape the real
+# SDK demands -- the failures that otherwise surface only on the Windows runner or,
+# worse, on the console.
 if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \
         -I"$DEPS_ROOT/imgui" '-DIMGUI_USER_CONFIG="imgui/imgui_config.h"' -DGR2_XBOX_UWP=1 \
         -fsyntax-only src/graphics/gr2port_d3d12/uwp/uwp_launcher.cpp 2>"$OUT/err"; then
@@ -418,7 +430,7 @@ if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \
     cat "$OUT/err"
     failures=$((failures + 1))
 else
-    echo "  ok   UWP launcher WinRT contracts (picker, access cache, dispatcher)"
+    echo "  ok   UWP launcher WinRT contracts (USB browser, settings, debug chord)"
 fi
 
 # The console session's lifecycle: the crash-loop guard, the app model's suspend and
@@ -449,6 +461,20 @@ if "$CXX" "${CXXFLAGS[@]}" src/common/uwp_fs.cpp src/tests/uwp_fs_test.cpp \
     echo "  ok   uwp_fs_test"
 else
     echo "  FAIL uwp_fs_test"
+    cat "$OUT/err" "$OUT/test_out" 2>/dev/null
+    failures=$((failures + 1))
+fi
+
+# The launcher's decisions, driven directly: focus arithmetic, the USB browser's
+# path handling and badges, the options model, the debug chord, the formatters and
+# the hint tables. `launcher_ui_state.h` is header-only and links nothing, so this
+# is a compile plus a run rather than a whole console build -- which is the point:
+# a wrap-around in the browser used to cost a 25-minute CI run to find.
+if "$CXX" "${CXXFLAGS[@]}" -Isrc src/tests/uwp_ui_state_test.cpp \
+        -o "$OUT/uwp_ui_state_test" 2>"$OUT/err" && "$OUT/uwp_ui_state_test" >"$OUT/test_out" 2>&1; then
+    echo "  ok   uwp_ui_state_test"
+else
+    echo "  FAIL uwp_ui_state_test"
     cat "$OUT/err" "$OUT/test_out" 2>/dev/null
     failures=$((failures + 1))
 fi

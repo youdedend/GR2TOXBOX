@@ -400,6 +400,36 @@ bool IsWritableDirectory(const std::filesystem::path& dir) noexcept {
 
 #endif // defined(GR2_XBOX_UWP)
 
+std::uint64_t DiskFreeSpace(const std::wstring& root) noexcept {
+#if defined(GR2_XBOX_UWP) || defined(_WIN32)
+    ULARGE_INTEGER free_bytes{};
+    ULARGE_INTEGER total_bytes{};
+    ULARGE_INTEGER total_free{};
+    if (!GetDiskFreeSpaceExW(root.c_str(), &free_bytes, &total_bytes, &total_free)) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(free_bytes.QuadPart);
+#else
+    (void)root;
+    return 0;
+#endif
+}
+
+std::uint64_t DiskTotalSpace(const std::wstring& root) noexcept {
+#if defined(GR2_XBOX_UWP) || defined(_WIN32)
+    ULARGE_INTEGER free_bytes{};
+    ULARGE_INTEGER total_bytes{};
+    ULARGE_INTEGER total_free{};
+    if (!GetDiskFreeSpaceExW(root.c_str(), &free_bytes, &total_bytes, &total_free)) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(total_bytes.QuadPart);
+#else
+    (void)root;
+    return 0;
+#endif
+}
+
 std::filesystem::path SelectWritableRoot(
     const std::vector<std::filesystem::path>& candidates,
     const std::filesystem::path& local_fallback) noexcept {

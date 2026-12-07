@@ -76,6 +76,14 @@ target_sources(gr2port PRIVATE
     ${GR2_D3D12_DIR}/uwp/display_mode.h
     ${GR2_D3D12_DIR}/uwp/uwp_app.cpp
     ${GR2_D3D12_DIR}/uwp/uwp_launcher.cpp
+    # The launcher's model and drawing code, split out of uwp_launcher.cpp so the
+    # screens can be rendered and diffed on the build host (tools/launcher_preview)
+    # and their decisions unit-tested (src/tests/uwp_ui_state_test.cpp) without a
+    # console. Header-only on purpose: the drawing code has no translation unit
+    # of its own and must stay that way, or the preview stops being the same code.
+    ${GR2_D3D12_DIR}/uwp/launcher_ui_state.h
+    ${GR2_D3D12_DIR}/uwp/launcher_model.h
+    ${GR2_D3D12_DIR}/uwp/launcher_draw.h
     ${GR2_D3D12_DIR}/uwp/uwp_main.cpp
     ${GR2_D3D12_DIR}/uwp/uwp_main.h
 )

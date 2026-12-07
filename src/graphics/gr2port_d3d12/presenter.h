@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
+#include <string>
+
 namespace Gr2Port::Renderer {
 // UWP calls Initialize/Tick only on the CoreWindow thread. Desktop Start owns
 // a render worker. Shutdown joins it before releasing queue-owned resources.
@@ -18,4 +21,24 @@ bool FinishSceneAttachment();
 bool Tick();
 void RequestResize();
 void Shutdown();
+
+/// The device's adapter name, which is what the Debug page prints beside "D3D12
+/// adapter". On the console this is the SraKmd UMD's own string (`SraKmd_arden`),
+/// not a marketing name, and it is the one fact that tells a support thread which
+/// driver the frame that failed was actually on.
+///
+/// Empty before Initialize, and on a build or a device where DXGI gave no
+/// description. The launcher draws "unavailable" for empty rather than inventing
+/// one.
+std::string AdapterName();
+
+/// Whether the output the swapchain was created for is HDR-capable. The Options
+/// tab uses this to decide whether to offer the HDR row at all: a panel that
+/// reports no HDR must not present the player with a switch that does nothing.
+bool HdrSupported();
+
+/// Pipelines created this session, and how many the scene needs. The same
+/// numbers SceneAttachmentProgress reports, available after the attach has
+/// finished -- the launcher's Debug page reads them every frame.
+void PipelineCounts(int* created, int* total);
 }

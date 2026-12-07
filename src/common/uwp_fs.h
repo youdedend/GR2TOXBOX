@@ -42,6 +42,19 @@ bool ListDirectory(const std::filesystem::path& dir, std::vector<DirItem>& out) 
 [[nodiscard]] std::FILE* OpenCFile(const std::filesystem::path& path, const char* mode,
                                    bool share_read = true, bool share_write = true) noexcept;
 
+/// Bytes free on the volume holding `root`, or 0 when the platform did not
+/// answer. `root` is a volume root such as `L"E:\\"`.
+///
+/// This is `GetDiskFreeSpaceExW` -- a plain kernel32 import that UWP keeps, unlike
+/// `GetDiskFreeSpaceW`. A removable drive that is dismounted between the browser's
+/// listing and its draw answers 0, and the browser draws "unknown" rather than a
+/// number it invented.
+[[nodiscard]] std::uint64_t DiskFreeSpace(const std::wstring& root) noexcept;
+
+/// Bytes total on the volume holding `root`, or 0 when unknown. Same source and
+/// same failure behaviour as DiskFreeSpace.
+[[nodiscard]] std::uint64_t DiskTotalSpace(const std::wstring& root) noexcept;
+
 /// Probes whether `dir` is actually writable at runtime by creating and deleting
 /// a tiny temporary file inside `dir`. Used to fall back cleanly to `LocalFolder`
 /// when a removable volume is read-only or broker-restricted.

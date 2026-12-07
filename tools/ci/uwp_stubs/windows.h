@@ -83,6 +83,15 @@ BOOL MoveFileExW(const wchar_t*,const wchar_t*,DWORD);
 void Sleep(DWORD);
 BOOL CloseHandle(HANDLE);
 BOOL SetFilePointerEx(HANDLE,LARGE_INTEGER,LARGE_INTEGER*,DWORD);
+// GetDiskFreeSpaceExW is a kernel32 import UWP keeps, unlike its sibling
+// GetDiskFreeSpaceW. The USB browser reads each mounted volume's free space for
+// its per-drive readout, so the precheck needs the declaration to compile against
+// -- without it the call only fails on the Windows runner.
+union ULARGE_INTEGER {
+ struct { DWORD LowPart; DWORD HighPart; };
+ std::uint64_t QuadPart;
+};
+BOOL GetDiskFreeSpaceExW(const wchar_t*,ULARGE_INTEGER*,ULARGE_INTEGER*,ULARGE_INTEGER*);
 BOOL FindNextFileW(HANDLE,WIN32_FIND_DATAW*);
 BOOL FindClose(HANDLE);
 DWORD GetLastError();

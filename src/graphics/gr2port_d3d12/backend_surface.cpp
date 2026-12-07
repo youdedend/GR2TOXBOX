@@ -285,6 +285,51 @@ bool BeginSceneAttachment() {
     return true;
 }
 
+std::string AdapterName() {
+    const std::scoped_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        return {};
+    }
+    // `caps.description` is the adapter's own wide string from
+    // DXGI_ADAPTER_DESC3, which on the console is the SraKmd UMD's name.
+    const auto& wide = surface->device.caps.description;
+    if (wide.empty()) {
+        return {};
+    }
+    // Narrow it without <codecvt>: the description is ASCII on every adapter
+    // that reports one, and a byte that is not is replaced rather than dropped.
+    std::string narrow;
+    narrow.reserve(wide.size());
+    for (const wchar_t ch : wide) {
+        narrow.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+    }
+    return narrow;
+}
+
+bool HdrSupported() {
+    const std::scoped_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        return false;
+    }
+    // `hdr_enabled` is set by the swapchain creation from the output's own
+    // colour-space support, which is the honest answer: it is true only when a
+    // 10-bit HDR flip model was actually granted.
+    return surface->device.hdr_enabled;
+}
+
+void PipelineCounts(int* created, int* total) {
+    if (created != nullptr) {
+        *created = static_cast<int>(Blackbox::PsoCount());
+    }
+    if (total != nullptr) {
+#if defined(GR2_COMPILED_SHADER_COUNT)
+        *total = GR2_COMPILED_SHADER_COUNT;
+#else
+        *total = 0;
+#endif
+    }
+}
+
 SceneAttachmentState SceneAttachmentProgress(int* created, int* total) {
     const std::scoped_lock lock{surface_mutex};
     if (!surface || !surface->ready) {

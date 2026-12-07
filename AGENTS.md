@@ -1,5 +1,19 @@
 # Working on GR2toXBOX
 
+## MANDATORY PRE-TASK PLAYBOOK SYNC (Before Every Task)
+
+Before starting ANY new task or code change:
+
+1. Check the latest commit on `https://github.com/youdedend/xbox-uwp-playbook` (`main`), e.g. via `git ls-remote https://github.com/youdedend/xbox-uwp-playbook.git refs/heads/main` or `gh api repos/youdedend/xbox-uwp-playbook/commits/main --jq '.sha'`.
+
+2. Compare it against the last synced SHA recorded in `.xbox_playbook_sha` (or your previous check).
+
+3. If there are NEW commits: fetch/read the changed files (`git log` / diff on `xbox-uwp-playbook`), update local `scripts/xbox_preflight_audit.py` and `docs/XBOX_LANDMINES.md` if changed, save the new SHA to `.xbox_playbook_sha`, and apply any new rules before writing code.
+
+4. If the SHA is unchanged, skip re-reading and proceed immediately.
+
+---
+
 ## Mandatory pre-task playbook sync
 
 Before starting **any** new task, check the playbook this port is built from:
