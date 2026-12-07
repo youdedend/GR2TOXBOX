@@ -1129,7 +1129,11 @@ inline void DrawDebug(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* b
     SectionLabel(hint, 18.0f, "gr2toxbox_boot.log", t.text_muted, ImVec2(l_min.x + 26.0f, l_min.y + 22.0f));
     ImGui::PushFont(hint, 17.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
-    const char* count_text = "tail";
+    // The pane's own state, so the page says where it is rather than only what it
+    // holds: with the newest line at the bottom, "tail" means the end is on screen.
+    char count_text[64];
+    std::snprintf(count_text, sizeof(count_text), "%d lines  -  scroll %d",
+                  static_cast<int>(model.log_lines.size()), model.log_scroll);
     const ImVec2 cs = ImGui::CalcTextSize(count_text);
     ImGui::SetCursorScreenPos(ImVec2(l_max.x - 26.0f - cs.x, l_min.y + 22.0f));
     ImGui::TextUnformatted(count_text);

@@ -217,7 +217,12 @@ UiModel MakeModel() {
     m.browser.probe = FolderProbe{"CUSA03694", true, true, true, false};
     m.browser.probe_badge = Badge::Ready;
 
-    // A log tail with the milestones a real boot writes.
+    // A log tail with the milestones a real boot writes, then enough steady-state
+    // frames after them to overflow the viewer. The first version stopped at 18
+    // lines, which is fewer than the pane holds -- so ClampLogScroll pinned the
+    // scroll at zero and "14-debug-log-scrolled" came out byte-identical to
+    // "13-debug-overview". A screenshot that does not show what its name says is
+    // worse than no screenshot.
     m.log_lines = {
         "t=0      GR2toXBOX starting; boot log line 1",
         "t=12     device family: Xbox; console model: Xbox Series S",
@@ -237,6 +242,36 @@ UiModel MakeModel() {
         "t=42110  WARN  flexible pool at 78% before first frame",
         "t=43870  first presented frame",
         "t=43900  frame 1: 59.9 fps",
+        "t=47230  frame 60: 59.9 fps",
+        "t=50560  frame 120: 60.0 fps",
+        "t=53900  frame 180: 59.8 fps",
+        "t=57230  frame 240: 60.0 fps",
+        "t=60560  frame 300: 59.9 fps",
+        "t=63900  frame 360: 60.0 fps",
+        "t=67230  frame 420: 59.7 fps",
+        "t=70560  frame 480: 60.0 fps",
+        "t=73890  frame 540: 59.9 fps",
+        "t=77220  frame 600: 60.0 fps",
+        "t=80550  frame 660: 59.9 fps",
+        "t=83880  frame 720: 60.0 fps",
+        "t=87210  frame 780: 59.8 fps",
+        "t=90540  frame 840: 60.0 fps",
+        "t=93870  frame 900: 59.9 fps",
+        "t=97200  frame 960: 60.0 fps",
+        "t=100530 frame 1020: 59.9 fps",
+        "t=103860 frame 1080: 60.0 fps",
+        "t=107190 frame 1140: 59.9 fps",
+        "t=110520 frame 1200: 60.0 fps",
+        "t=113850 frame 1260: 59.8 fps",
+        "t=117180 frame 1320: 60.0 fps",
+        "t=120510 frame 1380: 59.9 fps",
+        "t=123840 frame 1440: 60.0 fps",
+        "t=127170 frame 1500: 59.9 fps",
+        "t=130500 frame 1560: 60.0 fps",
+        "t=133830 frame 1620: 59.9 fps",
+        "t=137160 frame 1680: 60.0 fps",
+        "t=140490 frame 1740: 60.0 fps",
+        "t=143820 frame 1800: 59.9 fps",
     };
     m.live.debug.pso_created = 185;
     m.log_scroll = 0;
@@ -546,9 +581,10 @@ int main(int argc, char** argv) {
         Navigator nav;
         nav.screen = Screen::Debug;
         ok &= RenderPage(out_dir, "13-debug-overview.png", model, nav, fonts, ctx);
-        // A scrolled-back log view, to prove the viewer scrolls.
+        // Scrolled back far enough that the newest lines are off the bottom, so
+        // the page proves the viewer scrolls rather than merely that it draws.
         UiModel s = model;
-        s.log_scroll = 4;
+        s.log_scroll = 14;
         ok &= RenderPage(out_dir, "14-debug-log-scrolled.png", s, nav, fonts, ctx);
     }
 

@@ -687,9 +687,14 @@ inline constexpr Hint kBrowserHints[] = {
 inline constexpr Hint kOptionsHints[] = {
     {"A", "Change"}, {"B", "Back"}, {"LB", "Prev tab"}, {"RB", "Next tab"},
 };
+/// Y clears the *force-Safe-Mode* boot flag, not the shader cache. The bar used
+/// to promise "Clear cache" and the launcher did something else -- and on a
+/// console with no keyboard, that flag is a boot loop a controller player has no
+/// other way out of. The shader cache is cleared from Options, where its row
+/// says so. A hint bar that lies is worse than a shorter one.
 inline constexpr Hint kDebugHints[] = {
-    {"LB", "Prev"}, {"RB", "Next"}, {"Y", "Clear cache"}, {"X", "Export logs"},
-    {"B", "Back"},
+    {"LB", "Prev pane"}, {"RB", "Next pane"}, {"Y", "Clear safe-mode flag"},
+    {"X", "Log server"}, {"B", "Back"},
 };
 inline constexpr Hint kShaderHints[] = {{"B", "Cancel and return"}};
 inline constexpr Hint kNoticeHints[] = {{"B", "Back"}};
