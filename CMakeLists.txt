@@ -1723,6 +1723,30 @@ target_include_directories(xbox_reserved_span_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# The ELF header-table bounds check: the regression test for the Series S
+# std::bad_alloc that arrived before eboot.bin loaded. A header count from the
+# file must be validated against the file's size before it is used to size a
+# vector.
+add_executable(xbox_elf_header_bounds_selftest
+    src/tests/elf_header_bounds_test.cpp
+    src/core/loader/elf.cpp
+    src/core/file_sys/backends/host_fs.cpp
+    src/common/io_file.cpp
+    src/common/uwp_fs.cpp
+    src/tests/selftest_log.cpp
+    tools/ci/link_stubs/elf_test_stubs.cpp
+)
+target_include_directories(xbox_elf_header_bounds_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(xbox_elf_header_bounds_selftest PRIVATE FMT_HEADER_ONLY)
+if (TARGET fmt::fmt)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE fmt::fmt)
+endif()
+if (TARGET SDL3::SDL3)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE SDL3::SDL3)
+endif()
+
 # The console-model check. Compiled against the SDK declarations in
 # tools/ci/uwp_stubs, with the test supplying its own
 # GetGamingDeviceModelInformation, so each console's real device id is exercised
@@ -1763,6 +1787,7 @@ include(CTest)
 if (BUILD_TESTING)
     add_test(NAME xbox_gamepad_feel COMMAND xbox_gamepad_feel_selftest)
     add_test(NAME xbox_reserved_span COMMAND xbox_reserved_span_selftest)
+    add_test(NAME xbox_elf_header_bounds COMMAND xbox_elf_header_bounds_selftest)
     add_test(NAME xbox_hardware_tier COMMAND xbox_hardware_tier_selftest)
     add_test(NAME xbox_memory_budget COMMAND xbox_memory_budget_selftest)
     add_test(NAME xbox_uwp_guest_memory COMMAND xbox_uwp_guest_memory_selftest)

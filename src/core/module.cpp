@@ -94,7 +94,16 @@ Module::Module(Core::MemoryManager* memory_, const std::filesystem::path& file_,
                std::unique_ptr<Core::FileSys::IFile> handle, u32& max_tls_index, s32 id_)
     : id{id_}, memory{memory_}, file{file_}, name{file.filename().string()} {
     elf.Open(std::move(handle));
-    if (elf.IsElfFile()) {
+    if (elf.IsElfFile() && !elf.AreHeaderTablesComplete()) {
+        // A header table the file declares could not be read. Reserving and
+        // loading anyway would size the image from an empty program-header table,
+        // so refuse the module and say what is wrong with the dump. Without this
+        // the constructor still ran to completion and the failure surfaced later
+        // as an unrelated mapping assert.
+        LOG_CRITICAL(Core_Linker, "{}: the ELF header tables are unreadable; the dump is "
+                                  "truncated or corrupted",
+                     name);
+    } else if (elf.IsElfFile()) {
         LoadModuleToMemory(max_tls_index);
         LoadDynamicInfo();
         LoadSymbols();

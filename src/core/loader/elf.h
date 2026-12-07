@@ -483,6 +483,19 @@ public:
         return m_elf_phdr;
     }
 
+    [[nodiscard]] std::span<const elf_section_header> GetSectionHeader() const {
+        return m_elf_shdr;
+    }
+
+    /// False when a header table the file declares could not be read: a count or
+    /// an offset that runs past the end of the file, or a short read. Such a file
+    /// must not become a Module -- its segments are described by a table that was
+    /// never loaded, and `CalculateBaseSize()` would walk an empty program-header
+    /// span and report a zero-sized image.
+    [[nodiscard]] bool AreHeaderTablesComplete() const {
+        return m_header_tables_complete;
+    }
+
     [[nodiscard]] std::span<const self_segment_header> GetSegmentHeader() const {
         return m_self_segments;
     }
@@ -518,6 +531,7 @@ private:
     elf_header m_elf_header{};
     std::vector<elf_program_header> m_elf_phdr;
     std::vector<elf_section_header> m_elf_shdr;
+    bool m_header_tables_complete{false};
     elf_program_id_header m_self_id_header{};
 };
 

@@ -211,21 +211,49 @@ void Elf::Open(std::unique_ptr<Core::FileSys::IFile> handle) {
         return;
     }
 
-    const auto load_headers = [this]<typename T>(std::vector<T>& out, u64 offset, u16 num) {
+    const auto load_headers = [this]<typename T>(std::vector<T>& out, u64 offset,
+                                                u16 num) -> bool {
         if (!num) {
-            return;
+            return true;
+        }
+
+        // Validate before allocating. `num` comes straight out of the file, and
+        // `out.resize(num)` allocates `num * sizeof(T)` bytes before a single
+        // entry has been read -- with a corrupt or unexpected header that is an
+        // allocation of up to 65535 * 24 KiB, and it throws std::bad_alloc out of
+        // the Module constructor, which is nowhere near a place that can report
+        // it usefully. A bad dump should say the header is wrong, not run the
+        // process out of memory.
+        const u64 entry_size = sizeof(T);
+        const u64 table_size = static_cast<u64>(num) * entry_size;
+        const u64 file_size = m_f.GetSize();
+        if (offset > file_size || table_size > file_size - offset) {
+            LOG_CRITICAL(Loader,
+                         "Header table at {:#x} claims {} bytes ({} entries of {}), which runs "
+                         "past the end of the {}-byte file; the dump is truncated or corrupted",
+                         offset, table_size, num, entry_size, file_size);
+            return false;
         }
 
         out.resize(num);
         if (!m_f.Seek(offset, SeekOrigin::SetOrigin)) {
             LOG_CRITICAL(Loader, "Failed to seek to header tables");
-            return;
+            out.clear();
+            return false;
         }
-        m_f.Read(out);
+        const size_t read_count = m_f.Read(out);
+        if (read_count != out.size()) {
+            LOG_CRITICAL(Loader, "Short read on the header table at {:#x}: {} of {} entries",
+                         offset, read_count, out.size());
+            out.clear();
+            return false;
+        }
+        return true;
     };
 
-    load_headers(m_elf_phdr, elf_header_pos + m_elf_header.e_phoff, m_elf_header.e_phnum);
-    load_headers(m_elf_shdr, elf_header_pos + m_elf_header.e_shoff, m_elf_header.e_shnum);
+    m_header_tables_complete =
+        load_headers(m_elf_phdr, elf_header_pos + m_elf_header.e_phoff, m_elf_header.e_phnum) &&
+        load_headers(m_elf_shdr, elf_header_pos + m_elf_header.e_shoff, m_elf_header.e_shnum);
 
     if (is_self) {
         u64 header_size = 0;

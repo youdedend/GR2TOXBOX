@@ -17,6 +17,21 @@ Series X|S.
 
 ### Fixed
 
+- **Xbox: the ELF header tables are bounds-checked before they are allocated**
+  (`src/core/loader/elf.cpp`, `src/core/loader/elf.h`, `src/core/module.cpp`).
+  On the Series S run the game died of `std::bad_alloc` between the last
+  `np_handler` line and the first `Loading module ... to ...` line. That line is
+  emitted *inside* the `Module` constructor, so the allocation happened while the
+  very first module -- `eboot.bin` -- was being constructed, before its memory was
+  reserved and before any segment was read. `Elf::Open()` sized two vectors from
+  counts read straight out of the file (`e_phnum`, `e_shnum`, both `u16`) and did
+  it before the file was known to contain that many entries. Both tables are now
+  checked against the file's real size first, a short read is reported rather than
+  silently truncated, and a module whose header tables could not be read is
+  refused with a message naming the counts instead of being loaded with a
+  zero-sized image. `src/tests/elf_header_bounds_test.cpp` reproduces it: a 4 KiB
+  file claiming 65,535 section headers previously asked for 4.2 MB and now logs
+  and returns.
 - **Xbox: guest mappings are placed inside one host reservation**
   (`src/core/reserved_span.h`, `src/core/memory.cpp`,
   `src/core/address_space.cpp`). On the Series S run `Game:Main` asked for

@@ -1189,6 +1189,25 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  FAIL reserved-span $mode test"; cat "$OUT/err"
             failures=$((failures + 1))
         fi
+        # The ELF header-table bounds check. This is the regression test for the
+        # std::bad_alloc that arrived before eboot.bin loaded: a header count read
+        # out of the file sized a vector before anything validated it.
+        if "$CXX" -std=c++23 -O1 -g "${sanitize[@]}" -Isrc \
+                -I"$FMT_INCLUDE" -I"$SPDLOG_INCLUDE" -I"$DEPS_ROOT/ext-boost" \
+                -I"$DEPS_ROOT/json/include" -I"$DEPS_ROOT/robin-map/include" \
+                -I"$DEPS_ROOT/magic_enum/include" -I"$DEPS_ROOT/sdl3/include" \
+                -DFMT_HEADER_ONLY \
+                src/tests/elf_header_bounds_test.cpp src/core/loader/elf.cpp \
+                src/core/file_sys/backends/host_fs.cpp src/common/io_file.cpp \
+                src/common/uwp_fs.cpp src/tests/selftest_log.cpp \
+                tools/ci/link_stubs/elf_test_stubs.cpp \
+                -o "$OUT/elf-headers-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/elf-headers-$mode"; then
+            echo "  ok   ELF header bounds $mode table-size validation test"
+        else
+            echo "  FAIL ELF header bounds $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
         # The console-model check, compiled against the SDK declarations with the
         # test's own GetGamingDeviceModelInformation. This is the check that did
         # not exist when a Series S reported itself as an Xbox One.
