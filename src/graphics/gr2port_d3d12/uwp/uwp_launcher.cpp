@@ -414,7 +414,14 @@ std::string AdapterName() {
 
 /// The UWP memory ceiling and this process's usage, in bytes. `Core::Xbox` is
 /// where the package's pool arithmetic lives, next to the guest ceiling.
-void FillMemory(DebugStats& stats) {
+///
+/// Not called `FillMemory`: `winnt.h` defines that as a three-argument macro
+/// (RtlFillMemory), so a function of that name is a macro-invocation error on
+/// MSVC -- and only on MSVC. The Linux syntax check uses stubs that do not
+/// declare it, so this compiled clean for a whole revision and still failed the
+/// Windows build. `MemBands` says what the function does and collides with
+/// nothing.
+void MemBands(DebugStats& stats) {
     stats.ram_budget = Core::Xbox::AppMemoryUsageLimit();
     stats.ram_used = Core::Xbox::AppMemoryUsage();
     stats.guest_ceiling = Core::Xbox::EffectiveGuestMemoryCeiling();
@@ -733,7 +740,7 @@ struct SessionState {
         debug.log_url = log_server_running ? log_url.c_str() : "";
         model.log_server_running = log_server_running;
         model.log_url = log_url;
-        FillMemory(debug);
+        MemBands(debug);
         Renderer::PipelineCounts(&debug.pso_created, &debug.pso_total);
         // The adapter string is cached for the session: it cannot change while
         // the device is alive, and the DebugStats field is a borrowed `const

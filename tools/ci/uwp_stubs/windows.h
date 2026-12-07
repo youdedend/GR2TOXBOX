@@ -13,6 +13,15 @@ using PVOID = void*;
 using LONG = std::int32_t;
 using BOOL = int;
 #ifndef FALSE
+// The memory macros winnt.h defines. They are three-argument macros, so a
+// *function* named FillMemory is a macro-invocation error on MSVC and compiles
+// fine here unless the stub declares them too. That gap cost a full Windows CI
+// round-trip on a file that was already "clean" on Linux, so the stubs now
+// reproduce them and the Linux check catches the class.
+#define FillMemory(dst,len,fill) ((void)0)
+#define ZeroMemory(dst,len) ((void)0)
+#define CopyMemory(dst,src,len) ((void)0)
+#define MoveMemory(dst,src,len) ((void)0)
 #define FALSE 0
 #endif
 #ifndef TRUE
