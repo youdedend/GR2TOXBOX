@@ -136,7 +136,8 @@ constexpr u16 kHugeSectionCount = 0xFFFF;
 
 void HugeSectionCountNoLongerAllocates() {
     // 4 KiB of file claiming 65,535 section headers: the old code called
-    // resize(65535) -- about 1.5 GiB -- before noticing anything was wrong.
+    // resize(65535) -- 4,194,240 bytes, 65535 * sizeof(elf_section_header) --
+    // before noticing anything was wrong.
     const auto bytes = MakeElfFile(
         HeaderLayout{.e_phnum = 1, .e_shnum = kHugeSectionCount, .e_phoff = 0x40, .e_shoff = 0x80},
         4096);
