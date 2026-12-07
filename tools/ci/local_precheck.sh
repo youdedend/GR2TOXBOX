@@ -1199,7 +1199,8 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
                 -DFMT_HEADER_ONLY \
                 src/tests/elf_header_bounds_test.cpp src/core/loader/elf.cpp \
                 src/core/file_sys/backends/host_fs.cpp src/common/io_file.cpp \
-                src/common/uwp_fs.cpp src/tests/selftest_log.cpp \
+                src/common/uwp_fs.cpp src/common/error.cpp src/common/ntapi.cpp \
+                src/tests/selftest_log.cpp \
                 tools/ci/link_stubs/elf_test_stubs.cpp \
                 -o "$OUT/elf-headers-$mode" 2>"$OUT/err" && \
                 ASAN_OPTIONS=detect_leaks=1 "$OUT/elf-headers-$mode"; then

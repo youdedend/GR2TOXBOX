@@ -86,3 +86,10 @@ SignalDispatch::~SignalDispatch() = default;
 [[noreturn]] void unreachable_impl() {
     std::abort();
 }
+
+/// assert.cpp's own body is not linked here -- it reaches the emulator
+/// singleton and the signal handlers, neither of which exists in this test.
+/// This is the same stopping point assert.cpp uses, without the teardown.
+void assert_fail_impl() {
+    std::abort();
+}

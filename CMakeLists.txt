@@ -1733,6 +1733,11 @@ add_executable(xbox_elf_header_bounds_selftest
     src/core/file_sys/backends/host_fs.cpp
     src/common/io_file.cpp
     src/common/uwp_fs.cpp
+    # io_file.cpp references Common::GetLastErrorMsg() and, on the desktop build,
+    # the NtSetInformationFile function pointer that ntapi.cpp defines. gr2port
+    # takes both on its own link line; the test has to name them.
+    src/common/error.cpp
+    src/common/ntapi.cpp
     src/tests/selftest_log.cpp
     tools/ci/link_stubs/elf_test_stubs.cpp
 )
@@ -1758,6 +1763,14 @@ if (TARGET fmt::fmt)
 endif()
 if (TARGET Boost::headers)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE Boost::headers)
+endif()
+# io_file.cpp's GetFileMapping() calls CreateFileMapping2, which lives in
+# kernel32. gr2port resolves it through the desktop umbrella libraries it
+# already links; this target links almost nothing, so it has to ask. The UWP
+# build has its own branch there (CreateFileMappingFromApp, part of the onecore
+# surface in WindowsApp.lib), so this is desktop-only.
+if (WIN32 AND NOT GR2_XBOX_UWP)
+    target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE kernel32)
 endif()
 if (TARGET SDL3::SDL3)
     target_link_libraries(xbox_elf_header_bounds_selftest PRIVATE SDL3::SDL3)
