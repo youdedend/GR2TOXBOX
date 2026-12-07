@@ -15,6 +15,38 @@ Series X|S.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Xbox: guest mappings are placed inside one host reservation**
+  (`src/core/reserved_span.h`, `src/core/memory.cpp`,
+  `src/core/address_space.cpp`). On the Series S run `Game:Main` asked for
+  991 MiB of direct memory, the address search answered with an address whose
+  free area ran from the 5 GiB guest arena to the end of the user area, and the
+  range crossed the boundary between two reservations:
+  `address_space.cpp SplitRegion: Cannot fit region into one placeholder`.
+  `SearchFree()` now walks the reservations directly and steps over a boundary
+  inside a free area instead of returning a range that crosses it, and
+  `SplitRegion()` reports such a range to the caller instead of asserting.
+  `src/tests/reserved_span_test.cpp` reproduces the log's exact addresses.
+- **Xbox: the flexible pool is sized for what the game asks for**
+  (`src/core/uwp_memory.h`). The console split was 2,688 MiB direct + 512 MiB
+  flexible, but GR2 needed over 512 MiB of flexible memory for its modules alone
+  and then asked for 255 MiB and 160 MiB more, while direct memory had only been
+  asked for 1,406 MiB. The split is now **2,176 MiB direct + 1,024 MiB
+  flexible**; the budget self-test carries the log's numbers.
+- **Xbox: Series S no longer reports as an Xbox One**
+  (`src/uwp/xbox_hardware_tier.h`). Every `case` label in the model switch was
+  `#ifdef`-guarded on the SDK's own constant, and the SDK in use does not define
+  them, so every console fell into `default`. The device ids are now `uint32_t`
+  constants (synced from the playbook), and
+  `src/tests/xbox_hardware_tier_test.cpp` exercises each console's real id --
+  the header was previously never compiled by a host check at all.
+- **Xbox: the release bundle carries only what a console needs**
+  (`scripts/ci/package_msix.ps1`). The downloadable zip is the signed `.msix`,
+  its `.cer`, any required framework dependency and the quickstart. Symbols and
+  the symbolication helper are now their own CI artifact, and the build fails if
+  a `.pdb` or `.map` reaches the download.
+
 ### Added
 
 - **Strict W^X guest execution** (`src/core/uwp_wx.*`). Guest code is committed
@@ -23,11 +55,11 @@ Series X|S.
   build. Lazily patched instructions reopen one page and reseal it under the
   module lock. The desktop build runs the same lifecycle, so CI exercises it.
 - **5,120 MiB console memory budget** (`src/core/uwp_memory.*`): guest commit
-  clamped to 3,200 MiB (direct 2,688 + flexible 512, excess taken from flexible
-  first down to a 128 MiB floor), Direct3D 12 heap capped at 1,200 MiB with LRU
-  eviction at 80%/90%, process target under 4,600 MiB. The backing section is
-  sized from the console ceiling instead of the ~8.25 GiB PS4 Pro devkit total,
-  which is what makes the first `SEC_COMMIT` succeed.
+  clamped to 3,200 MiB (**direct 2,176 + flexible 1,024** -- see the Series S
+  entry below), Direct3D 12 heap capped at 1,200 MiB with LRU eviction at
+  80%/90%, process target under 4,600 MiB. The backing section is sized from the
+  console ceiling instead of the ~8.25 GiB PS4 Pro devkit total, which is what
+  makes the first `SEC_COMMIT` succeed.
 - **AppContainer Win32 shims** (`src/core/uwp_win_compat.h`): one typed surface
   over `VirtualAlloc2FromApp`, `MapViewOfFile3FromApp`, `CreateFileMappingFromApp`
   and `VirtualProtectFromApp`, used by the address space on both platforms.

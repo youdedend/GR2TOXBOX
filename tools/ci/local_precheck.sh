@@ -1189,6 +1189,20 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             echo "  FAIL reserved-span $mode test"; cat "$OUT/err"
             failures=$((failures + 1))
         fi
+        # The console-model check, compiled against the SDK declarations with the
+        # test's own GetGamingDeviceModelInformation. This is the check that did
+        # not exist when a Series S reported itself as an Xbox One.
+        if "$CXX" "${CXXFLAGS[@]}" -O1 -g "${sanitize[@]}" \
+                -Itools/ci/uwp_stubs -DGR2_XBOX_UWP=1 -D_WIN32=1 \
+                -DGR2_HOST_CHECK_WIN32=1 \
+                src/tests/xbox_hardware_tier_test.cpp \
+                -o "$OUT/hw-tier-$mode" 2>"$OUT/err" && \
+                ASAN_OPTIONS=detect_leaks=1 "$OUT/hw-tier-$mode"; then
+            echo "  ok   hardware tier $mode Series S/X detection test"
+        else
+            echo "  FAIL hardware tier $mode test"; cat "$OUT/err"
+            failures=$((failures + 1))
+        fi
     done
 fi
 

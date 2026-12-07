@@ -1723,6 +1723,20 @@ target_include_directories(xbox_reserved_span_selftest PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# The console-model check. Compiled against the SDK declarations in
+# tools/ci/uwp_stubs, with the test supplying its own
+# GetGamingDeviceModelInformation, so each console's real device id is exercised
+# without a console. This is the check that would have caught "Xbox One" being
+# reported on a Series S.
+add_executable(xbox_hardware_tier_selftest
+    src/tests/xbox_hardware_tier_test.cpp
+)
+target_include_directories(xbox_hardware_tier_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/uwp_stubs
+)
+target_compile_definitions(xbox_hardware_tier_selftest PRIVATE GR2_XBOX_UWP)
+
 add_executable(xbox_chords_selftest
     src/tests/xbox_chords_test.cpp
     src/tests/selftest_log.cpp
@@ -1749,6 +1763,7 @@ include(CTest)
 if (BUILD_TESTING)
     add_test(NAME xbox_gamepad_feel COMMAND xbox_gamepad_feel_selftest)
     add_test(NAME xbox_reserved_span COMMAND xbox_reserved_span_selftest)
+    add_test(NAME xbox_hardware_tier COMMAND xbox_hardware_tier_selftest)
     add_test(NAME xbox_memory_budget COMMAND xbox_memory_budget_selftest)
     add_test(NAME xbox_uwp_guest_memory COMMAND xbox_uwp_guest_memory_selftest)
     add_test(NAME xbox_guest_page_pager COMMAND xbox_guest_page_pager_selftest)

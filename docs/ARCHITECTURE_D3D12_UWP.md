@@ -126,12 +126,18 @@ lifecycle on every push rather than discovering it on a console.
 
 ```
   5,120 MiB  platform pool (Game mode)
-  ├─ 3,200 MiB  guest direct + flexible memory
+  ├─ 3,200 MiB  guest memory: 2,176 MiB direct + 1,024 MiB flexible
   ├─ 1,200 MiB  Direct3D 12 resource heap
   └─  ~720 MiB  host code, stacks, CRT, driver overhead
   ─────────────
    4,400 MiB   committed by the port, 4,600 target, 5,120 hard limit
 ```
+
+The direct/flexible split follows what the game asks for, not the PS4's own pool
+sizes. On the Series S run the 512 MiB flexible pool ran dry before the first
+frame -- the modules alone took 439 MiB of it, and `Game:Main` then asked for
+255 MiB and 160 MiB more -- while direct memory had only been asked for 1,406 MiB
+of its 2,688 MiB share. Flexible is 1,024 MiB now and direct takes the rest.
 
 ### Where it is enforced
 
