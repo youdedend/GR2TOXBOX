@@ -421,6 +421,20 @@ else
     echo "  ok   UWP launcher WinRT contracts (picker, access cache, dispatcher)"
 fi
 
+# The console session's lifecycle: the crash-loop guard, the app model's suspend and
+# resume, the disconnect pause and its overlay. It reaches for the gaming-device API,
+# the FromApp file calls, XAudio2's stop/start and WinRT's suspend types, so it is
+# checked against the same strict declarations as the launcher.
+if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \
+        -I"$DEPS_ROOT/imgui" '-DIMGUI_USER_CONFIG="imgui/imgui_config.h"' -DGR2_XBOX_UWP=1 \
+        -fsyntax-only src/uwp/xbox_session.cpp 2>"$OUT/err"; then
+    echo "  FAIL src/uwp/xbox_session.cpp (GR2_XBOX_UWP console lifecycle contracts)"
+    cat "$OUT/err"
+    failures=$((failures + 1))
+else
+    echo "  ok   src/uwp/xbox_session.cpp (GR2_XBOX_UWP console lifecycle contracts)"
+fi
+
 if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -D_WIN32=1 -DGR2_XBOX_UWP=1 \
         -fsyntax-only src/common/uwp_fs.cpp 2>"$OUT/err"; then
     echo "  FAIL src/common/uwp_fs.cpp (GR2_XBOX_UWP)"
@@ -1169,7 +1183,8 @@ fi
 if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
     echo "local_precheck: building and running the self-tests"
     for pair in "xbox_chords_test:chords:GR2_CHORDS_SELFTEST" \
-                "display_mode_test:display:GR2_DISPLAY_SELFTEST"; do
+                "display_mode_test:display:GR2_DISPLAY_SELFTEST" \
+                "xbox_gamepad_feel_test:feel:GR2_GAMEPAD_FEEL_SELFTEST"; do
         test=${pair%%:*}
         rest=${pair#*:}
         name=${rest%%:*}
@@ -1178,6 +1193,8 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             chords) srcs=(src/tests/xbox_chords_test.cpp src/uwp/chords.cpp src/tests/selftest_log.cpp) ;;
             # Header-only: the plan arithmetic has no .cpp to link against.
             display) srcs=(src/tests/display_mode_test.cpp) ;;
+            # Header-only: the stick shaping the pad shim applies.
+            feel) srcs=(src/tests/xbox_gamepad_feel_test.cpp) ;;
         esac
         # fmt::vformat is a compiled symbol, so the test binaries link fmt itself.
         # spdlog links fmt as a dependency, but these tests use fmt directly.

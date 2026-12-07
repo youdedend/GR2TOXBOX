@@ -174,7 +174,8 @@ public:
                                    const GUID&, void**) override {
         return E_NOTIMPL;
     }
-    HRESULT CreatePipelineLibrary(const void*, SIZE_T, const GUID&, void**) override {
+    // A host-only test fake implementing the stub interface; never packaged.
+    HRESULT CreatePipelineLibrary(const void*, SIZE_T, const GUID&, void**) override { // xbox-audit-ignore: host test fake
         return E_NOTIMPL;
     }
 

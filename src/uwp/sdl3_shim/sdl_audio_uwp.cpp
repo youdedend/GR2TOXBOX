@@ -121,6 +121,23 @@ void Close() {
     g_pending.clear();
 }
 
+void Suspend() {
+    const std::scoped_lock lock{g_mutex};
+    if (g_engine) {
+        // StopEngine halts every voice and discards what they had queued; a
+        // submit made before the engine restarts fails, and Submit reports that
+        // rather than blocking the caller.
+        g_engine->StopEngine();
+    }
+}
+
+void Resume() {
+    const std::scoped_lock lock{g_mutex};
+    if (g_engine) {
+        g_engine->StartEngine();
+    }
+}
+
 bool Submit(const void* data, const int bytes) {
     if (data == nullptr || bytes <= 0) {
         return false;
@@ -191,6 +208,10 @@ bool Open(const SDL_AudioSpec& /*spec*/) {
 }
 
 void Close() {}
+
+void Suspend() {}
+
+void Resume() {}
 
 bool Submit(const void* /*data*/, int /*bytes*/) {
     return false;

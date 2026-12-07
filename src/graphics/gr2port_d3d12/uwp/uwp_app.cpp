@@ -45,6 +45,7 @@
 #include <windows.ui.core.h>
 
 #include <cmath>
+#include "uwp/xbox_session.h"
 #endif
 
 namespace Gr2Port::Uwp {
@@ -86,6 +87,9 @@ bool RunGame(void* core_window) {
     bool success=false;
     try {
         success=ConsoleSession();
+        // Returning at all means the session ended without a fault. A crash never
+        // reaches this line, so the flag stays on disk and the next launch is Safe Mode.
+        Session::DisarmBootGuard();
     } catch (const winrt::hresult_error& error) {
         const std::int32_t hr = static_cast<std::int32_t>(error.code());
         const std::string msg = winrt::to_string(error.message());

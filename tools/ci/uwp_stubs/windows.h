@@ -2,8 +2,10 @@
 #pragma once
 #include "windows.ui.core.h"
 #include <cstddef>
+#include <cstdint>
 using ULONG = std::uint32_t;
 using DWORD = std::uint32_t;
+using WORD = std::uint16_t;
 using DWORD64 = std::uint64_t;
 using ULONGLONG = std::uint64_t;
 using HANDLE = void*;
@@ -24,6 +26,8 @@ constexpr DWORD FILE_APPEND_DATA=4, FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, FILE_
  CREATE_ALWAYS=2, OPEN_EXISTING=3, OPEN_ALWAYS=4,
  FILE_BEGIN=0, FILE_CURRENT=1, FILE_END=2,
  ERROR_FILE_NOT_FOUND=2, ERROR_PATH_NOT_FOUND=3, ERROR_ALREADY_EXISTS=183,
+ ERROR_ACCESS_DENIED=5, ERROR_SHARING_VIOLATION=32,
+ MOVEFILE_REPLACE_EXISTING=1, MOVEFILE_WRITE_THROUGH=8,
  FILE_ATTRIBUTE_DIRECTORY=16, FILE_ATTRIBUTE_NORMAL=128, FILE_ATTRIBUTE_TEMPORARY=256;
 constexpr DWORD EXCEPTION_ACCESS_VIOLATION=0xc0000005, EXCEPTION_IN_PAGE_ERROR=0xc0000006,
  EXCEPTION_ILLEGAL_INSTRUCTION=0xc000001d, EXCEPTION_STACK_OVERFLOW=0xc00000fd,
@@ -70,7 +74,13 @@ enum GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard };
 enum FINDEX_INFO_LEVELS { FindExInfoStandard, FindExInfoBasic };
 enum FINDEX_SEARCH_OPS { FindExSearchNameMatch };
 BOOL WriteFile(HANDLE,const void*,DWORD,DWORD*,void*);
+BOOL ReadFile(HANDLE,void*,DWORD,DWORD*,void*);
 BOOL FlushFileBuffers(HANDLE);
+BOOL GetFileSizeEx(HANDLE,LARGE_INTEGER*);
+// The atomic save's replace step. FromApp has no MoveFileEx, and the base call is in
+// the app partition; the CI import audit is what proves it on the real binary.
+BOOL MoveFileExW(const wchar_t*,const wchar_t*,DWORD);
+void Sleep(DWORD);
 BOOL CloseHandle(HANDLE);
 BOOL SetFilePointerEx(HANDLE,LARGE_INTEGER,LARGE_INTEGER*,DWORD);
 BOOL FindNextFileW(HANDLE,WIN32_FIND_DATAW*);

@@ -54,6 +54,18 @@ struct IActivationFactory : IInspectable {};
 struct event_token {
     std::int64_t value{};
 };
+// EventHandler<T> is delegate<void(IInspectable const&, T const&)>, the shape of
+// CoreApplication::Suspending and ::Resuming. The constructor checks the handler's
+// signature, so a handler taking the wrong argument types fails here rather than on
+// the Windows runner.
+template <class TResult>
+struct EventHandler {
+    template <class O, class M>
+    EventHandler(O*, M method) noexcept {
+        void (O::*checked)(const IInspectable&, const TResult&) = method;
+        (void)checked;
+    }
+};
 template <class TSender, class TResult>
 struct TypedEventHandler {
     template <class O, class M>
@@ -96,6 +108,11 @@ namespace Windows::ApplicationModel::Activation {
 struct IActivatedEventArgs : Windows::Foundation::IInspectable {};
 } // namespace Windows::ApplicationModel::Activation
 
+namespace Windows::ApplicationModel {
+// Defined in Windows.ApplicationModel.h, which includes this header.
+struct SuspendingEventArgs;
+} // namespace Windows::ApplicationModel
+
 namespace Windows::ApplicationModel::Core {
 struct CoreApplicationView : Windows::Foundation::IInspectable {
     explicit operator bool() const noexcept;
@@ -109,6 +126,10 @@ struct IFrameworkViewSource : Windows::Foundation::IInspectable {};
 struct CoreApplication {
     static CoreApplicationView MainView();
     static void Run(const IFrameworkViewSource&);
+    static Windows::Foundation::event_token Suspending(
+        const Windows::Foundation::EventHandler<Windows::ApplicationModel::SuspendingEventArgs>&);
+    static Windows::Foundation::event_token Resuming(
+        const Windows::Foundation::EventHandler<Windows::Foundation::IInspectable>&);
 };
 } // namespace Windows::ApplicationModel::Core
 

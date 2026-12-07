@@ -8,9 +8,14 @@
 #include "core/game_check/game_check.h"
 #include "uwp/sdl3_shim/pad_state.h"
 #include "uwp/blackbox_log.h"
+#include "uwp/xbox_atomic_save.h"
+#include "uwp/xbox_session.h"
+#include "uwp/xbox_ui_theme.h"
+#include "uwp/xbox_wifi_log_server.h"
 #include "common/logging/log.h"
 #include "common/uwp_fs.h"
 #include "imgui/imgui_texture.h"
+#include "imgui/renderer/font_stack.h"
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <winrt/Windows.Foundation.h>
@@ -22,8 +27,11 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Gr2Port::Uwp {
 using namespace winrt::Windows::Storage;
@@ -37,7 +45,31 @@ struct LauncherContext {
     ~LauncherContext() { ImGui::DestroyContext(context); }
 };
 
-std::string ReadSavedDumpPath(const std::filesystem::path& file_path) {
+/// The launcher's three type sizes, in pixels on the 1920x1080 canvas. Each is
+/// rasterised at the size it is drawn at, so nothing is scaled and blurred.
+struct LauncherFonts {
+    ImFont* body = nullptr;
+    ImFont* title = nullptr;
+    ImFont* hint = nullptr;
+};
+
+LauncherFonts LoadLauncherFonts(ImGuiIO& io) {
+    ImFontConfig cfg{};
+    cfg.OversampleH = 2;
+    cfg.OversampleV = 1;
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+    LauncherFonts fonts;
+    // No CJK fallback here: the launcher's own text is English, and the fallback
+    // font would turn the first frame's atlas build into seconds of work.
+    fonts.body = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kBodyTextPx, 0, cfg, false);
+    fonts.title = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kTitleTextPx, 0, cfg, false);
+    fonts.hint = ImGui::FontStack::AddPrimaryUiFont(io.Fonts, Theme::kHintTextPx, 0, cfg, false);
+    io.FontDefault = fonts.body;
+    io.FontGlobalScale = 1.0f;
+    return fonts;
+}
+
+std::string ReadTextFile(const std::filesystem::path& file_path) {
     std::FILE* f = Common::UwpFs::OpenCFile(file_path, "rb");
     if (f == nullptr) {
         return {};
@@ -52,36 +84,195 @@ std::string ReadSavedDumpPath(const std::filesystem::path& file_path) {
     return out;
 }
 
-bool WriteSavedDumpPath(const std::filesystem::path& file_path,
-                        const std::filesystem::path& dump_path) {
-    std::FILE* f = Common::UwpFs::OpenCFile(file_path, "wb");
-    if (f == nullptr) {
-        return false;
+/// The remembered dump folder. It is written through the atomic writer, which
+/// keeps the previous value as `.bak`; a console that lost power between the two
+/// steps must still find the folder.
+std::string ReadSavedDumpPath(const std::filesystem::path& file_path) {
+    std::string path = ReadTextFile(file_path);
+    if (path.empty()) {
+        std::filesystem::path backup = file_path;
+        backup += L".bak";
+        path = ReadTextFile(backup);
     }
-    const auto utf8 = dump_path.u8string();
-    const size_t wrote = std::fwrite(utf8.data(), 1, utf8.size(), f);
-    std::fclose(f);
-    return wrote == utf8.size();
+    return path;
 }
 
-void RenderBannerFrame(ImGuiIO& io, const char* headline, const char* detail) {
-    io.DisplaySize = ImVec2(1920.f, 1080.f);
+bool WriteSavedDumpPath(const std::filesystem::path& file_path,
+                        const std::filesystem::path& dump_path) {
+    const auto utf8 = dump_path.u8string();
+    return xbox::save::WriteFileAtomicUwp(file_path.wstring(), utf8.data(), utf8.size());
+}
+
+enum class RowId { Launch, Browse, Rescan, Logs };
+
+struct ActionRow {
+    RowId id;
+    const char* label;
+};
+
+// --- Drawing ---------------------------------------------------------------
+//
+// One borderless page the size of the canvas, with everything inside the 5% safe
+// margins: a title block, a status card, the action list, and the hint bar.
+
+void BeginPage(ImGuiIO& io) {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                        ImVec2(Theme::kSafeMarginX, Theme::kSafeMarginY));
+    ImGui::Begin("Gravity Rush 2 - Xbox Dev Mode", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoNavFocus);
+}
+
+void EndPage() {
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
+void DrawHeader(const LauncherFonts& fonts) {
+    const auto& t = Theme::GravityRush;
+    ImGui::PushFont(fonts.title, Theme::kTitleTextPx);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
+    ImGui::TextUnformatted("GRAVITY RUSH 2");
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+    ImGui::TextUnformatted("GR2port  -  Xbox Dev Mode");
+    ImGui::PopStyleColor();
+
+    // The console model, on the title line at the right margin.
+    const char* tier = Session::ConsoleTierName();
+    const ImVec2 size = ImGui::CalcTextSize(tier);
+    ImGui::GetWindowDrawList()->AddText(
+        ImVec2(Theme::kCanvasWidth - Theme::kSafeMarginX - size.x,
+               Theme::kSafeMarginY + (Theme::kTitleTextPx - size.y) * 0.5f),
+        ImGui::ColorConvertFloat4ToU32(t.text_muted), tier);
+}
+
+void DrawStatusCard(const LauncherFonts& fonts, const std::string& status,
+                    const std::string& folder, const std::string& log_url) {
+    const auto& t = Theme::GravityRush;
+    const float width = Theme::kCanvasWidth - Theme::kSafeMarginX * 2.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.surface);
+    ImGui::PushStyleColor(ImGuiCol_Border, t.border);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 20.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    if (ImGui::BeginChild("##status_card", ImVec2(width, 220.0f), ImGuiChildFlags_Borders)) {
+        ImGui::PushFont(fonts.body, Theme::kBodyTextPx);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 64.0f);
+        ImGui::TextUnformatted(status.c_str());
+        if (!folder.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
+            ImGui::TextUnformatted(("Folder: " + folder).c_str());
+            ImGui::PopStyleColor();
+        }
+        if (!log_url.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, t.accent);
+            ImGui::TextUnformatted(("Logs: " + log_url).c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
+
+void DrawActionList(const LauncherFonts& fonts, const ActionRow* rows, int count, int focus) {
+    ImGui::PushFont(fonts.body, Theme::kBodyTextPx);
+    const float width = Theme::kCanvasWidth - Theme::kSafeMarginX * 2.0f;
+    for (int i = 0; i < count; ++i) {
+        Theme::DrawActionRow(Theme::GravityRush, rows[i].label, i == focus, true, width, 72.0f);
+        ImGui::Dummy(ImVec2(0.0f, 12.0f));
+    }
+    ImGui::PopFont();
+}
+
+void DrawHints(const LauncherFonts& fonts, const Theme::Hint* hints, int count) {
+    ImGui::PushFont(fonts.hint, Theme::kHintTextPx);
+    Theme::DrawHintBar(Theme::GravityRush, hints, count);
+    ImGui::PopFont();
+}
+
+void RenderLauncherFrame(ImGuiIO& io, const LauncherFonts& fonts, const std::string& status,
+                         const std::string& folder, const std::string& log_url,
+                         const ActionRow* rows, int row_count, int focus,
+                         const Theme::Hint* hints, int hint_count) {
+    io.DisplaySize = ImVec2(Theme::kCanvasWidth, Theme::kCanvasHeight);
     io.DeltaTime = 1.f / 60.f;
     ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(80, 80), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x - 160, io.DisplaySize.y - 160),
-                             ImGuiCond_Always);
-    ImGui::Begin("Gravity Rush 2 - Xbox Dev Mode", nullptr,
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize);
-    ImGui::TextWrapped("%s", headline);
-    if (detail != nullptr && detail[0] != '\0') {
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", detail);
-    }
-    ImGui::End();
+    BeginPage(io);
+    DrawHeader(fonts);
+    ImGui::Dummy(ImVec2(0.0f, 24.0f));
+    DrawStatusCard(fonts, status, folder, log_url);
+    ImGui::Dummy(ImVec2(0.0f, 24.0f));
+    DrawActionList(fonts, rows, row_count, focus);
+    DrawHints(fonts, hints, hint_count);
+    EndPage();
     ImGui::Render();
     ImGuiRelay::Capture(*ImGui::GetDrawData());
 }
+
+void RenderBannerFrame(ImGuiIO& io, const LauncherFonts& fonts, const char* headline,
+                       const char* detail) {
+    io.DisplaySize = ImVec2(Theme::kCanvasWidth, Theme::kCanvasHeight);
+    io.DeltaTime = 1.f / 60.f;
+    ImGui::NewFrame();
+    BeginPage(io);
+    DrawHeader(fonts);
+    ImGui::Dummy(ImVec2(0.0f, 24.0f));
+    DrawStatusCard(fonts, headline, detail != nullptr ? detail : "", "");
+    EndPage();
+    ImGui::Render();
+    ImGuiRelay::Capture(*ImGui::GetDrawData());
+}
+
+// --- Finding the game ------------------------------------------------------
+
+/// Walks D:\DevelopmentFiles, three levels deep, and offers every folder that
+/// holds a game to `visit`. Returns true when at least one did.
+///
+/// The development drive is where the Xbox dev workflow puts loose content, and
+/// it is not a USB volume, so it is scanned in its own right rather than as one
+/// of the removable drives. `visit` returns true to stop the walk.
+bool ScanDevelopmentFiles(const std::function<bool(const std::filesystem::path&)>& visit) {
+    const std::filesystem::path root{L"D:\\DevelopmentFiles"};
+    if (!Common::UwpFs::IsDirectory(root)) {
+        return false;
+    }
+    bool found = false;
+    std::vector<std::pair<std::filesystem::path, int>> pending{{root, 0}};
+    while (!pending.empty()) {
+        const auto [dir, depth] = pending.back();
+        pending.pop_back();
+        if (GameCheck::HoldsGame(dir)) {
+            found = true;
+            if (visit(dir)) {
+                return true;
+            }
+        }
+        if (depth >= 3) {
+            continue;
+        }
+        std::vector<Common::UwpFs::DirItem> items;
+        if (!Common::UwpFs::ListDirectory(dir, items)) {
+            continue;
+        }
+        for (const auto& item : items) {
+            if (item.is_directory) {
+                pending.emplace_back(dir / std::filesystem::u8path(item.name), depth + 1);
+            }
+        }
+    }
+    return found;
+}
+
 } // namespace
 
 bool PumpConsoleEvents() {
@@ -89,6 +280,9 @@ bool PumpConsoleEvents() {
     window.Dispatcher().ProcessEvents(
         winrt::Windows::UI::Core::CoreProcessEventsOption::ProcessAllIfPresent);
     SDL_UpdateGamepads();
+    // The pad may have gone away, or come back, since the last frame.
+    Session::Update();
+    Session::TickHealthyFrame();
     if (!SessionRunning()) {
         return false;
     }
@@ -127,10 +321,12 @@ bool ConsoleSession() {
         io.BackendRendererName = "GR2port D3D12 launcher";
         io.BackendFlags |=
             ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures;
-        io.FontGlobalScale = 2.f;
+        const LauncherFonts fonts = LoadLauncherFonts(io);
+        Theme::ApplyImGuiStyle(Theme::GravityRush);
 
-        RenderBannerFrame(io, "Gravity Rush 2 - Initializing Xbox console session...",
-                          "Presenting first frame before probing USB storage and user settings.");
+        RenderBannerFrame(io, fonts, "Initializing the console session...",
+                          "Presenting the first frame before probing USB storage and user "
+                          "settings.");
         if (!PumpConsoleEvents()) {
             return true;
         }
@@ -141,7 +337,101 @@ bool ConsoleSession() {
         const auto state =
             std::filesystem::path{ApplicationData::Current().LocalFolder().Path().c_str()};
         InitializeConsoleSettings(state);
+        Session::SetLocalState(state.wstring());
         Blackbox::Milestone("file logging initialized; console settings loaded from LocalState");
+
+        // The logs the phone fetches: LocalState's own files, and the game's log
+        // under userdata\log.
+        xbox::net::WifiLogServer log_server;
+        bool log_server_running = false;
+        std::string log_url;
+        const auto toggle_logs = [&] {
+            if (log_server_running) {
+                log_server.Stop();
+                log_server_running = false;
+                log_url.clear();
+                Blackbox::Milestone("Wi-Fi log server stopped");
+                return;
+            }
+            if (log_server.Start(state.wstring(), 8080)) {
+                log_server_running = true;
+                log_url = log_server.Url();
+                Blackbox::Milestone("Wi-Fi log server listening on port 8080; index at /logs");
+            } else {
+                Blackbox::Milestone("Wi-Fi log server could not listen on port 8080");
+            }
+        };
+
+        // Safe Mode. The crash-loop guard's flag is still on disk, so the previous
+        // launch never reached 15 seconds of presented frames: offer the choices
+        // that do not need a PC, and otherwise get out of the way.
+        bool reset_settings = false;
+        if (Session::PreviousLaunchCrashed()) {
+            Blackbox::Milestone(
+                "crash-loop guard: the previous launch did not finish; offering Safe Mode");
+            const std::string safe_status =
+                "The last launch stopped before the game was running steadily. Reset the "
+                "settings to their defaults, export the logs, or continue as you are.";
+            int safe_focus = 0;
+            bool previous_a = false, previous_b = false, previous_y = false;
+            bool previous_up = false, previous_down = false;
+            bool decided = false;
+            while (SessionRunning() && !decided) {
+                const auto pad = Gr2Sdl::Pad::Read();
+                const bool a = pad.buttons[int(Gr2Sdl::Pad::Button::South)];
+                const bool b = pad.buttons[int(Gr2Sdl::Pad::Button::East)];
+                const bool y = pad.buttons[int(Gr2Sdl::Pad::Button::North)];
+                const bool up = pad.buttons[int(Gr2Sdl::Pad::Button::DpadUp)];
+                const bool down = pad.buttons[int(Gr2Sdl::Pad::Button::DpadDown)];
+                const bool a_pressed = a && !previous_a, b_pressed = b && !previous_b;
+                const bool y_pressed = y && !previous_y;
+                const bool up_pressed = up && !previous_up, down_pressed = down && !previous_down;
+                previous_a = a;
+                previous_b = b;
+                previous_y = y;
+                previous_up = up;
+                previous_down = down;
+
+                const ActionRow safe_rows[] = {
+                    {RowId::Launch, "Reset settings to defaults and continue"},
+                    {RowId::Logs, log_server_running ? "Stop log server"
+                                                     : "Export logs over Wi-Fi"},
+                    {RowId::Browse, "Continue without changes"},
+                };
+                constexpr int safe_row_count = 3;
+                if (up_pressed) {
+                    safe_focus = (safe_focus + safe_row_count - 1) % safe_row_count;
+                }
+                if (down_pressed) {
+                    safe_focus = (safe_focus + 1) % safe_row_count;
+                }
+                if (y_pressed) {
+                    toggle_logs();
+                }
+                if (b_pressed || (a_pressed && safe_focus == 2)) {
+                    decided = true;
+                } else if (a_pressed && safe_focus == 0) {
+                    reset_settings = true;
+                    decided = true;
+                } else if (a_pressed && safe_focus == 1) {
+                    toggle_logs();
+                }
+
+                const Theme::Hint safe_hints[] = {
+                    {"A", Theme::kGlyphA, "Select"},
+                    {"Y", Theme::kGlyphY, "Export logs"},
+                    {"B", Theme::kGlyphB, "Continue"},
+                };
+                RenderLauncherFrame(io, fonts, safe_status, "", log_url, safe_rows,
+                                    safe_row_count, safe_focus, safe_hints, 3);
+                if (!PumpConsoleEvents()) {
+                    break;
+                }
+            }
+            if (reset_settings) {
+                ResetConsoleSettingsToDefaults();
+            }
+        }
 
         auto access = AccessCache::StorageApplicationPermissions::FutureAccessList();
         FolderOperation pending{nullptr};
@@ -149,10 +439,11 @@ bool ConsoleSession() {
         std::optional<GameCheck::Game> game;
         std::filesystem::path selected;
         std::string status =
-            "ConsoleSession ready. Scanning USB drives and LocalState for a decrypted Gravity "
-            "Rush 2 v1.11 dump...";
+            "ConsoleSession ready. Scanning the development drive, USB drives and LocalState for "
+            "a decrypted Gravity Rush 2 v1.11 dump...";
         const std::filesystem::path saved_path_file = state / "gr2-dump-path.txt";
 
+        int focus = 0;
         auto validate = [&](const std::filesystem::path& candidate) {
             std::string error;
             auto checked = GameCheck::ValidateFolder(candidate, error);
@@ -165,12 +456,11 @@ bool ConsoleSession() {
             }
             game = std::move(checked);
             selected = candidate;
+            focus = 0;
             WriteSavedDumpPath(saved_path_file, selected);
             Blackbox::SetGameRoot(game->root.wstring().c_str());
             Blackbox::Milestone("selected dump passed console-only validation");
-            status =
-                "Gravity Rush 2 v1.11 validated. Press A / Menu to launch, Y to rescan USB, or X "
-                "to choose another folder.";
+            status = "Gravity Rush 2 v1.11 validated. Press A to launch.";
             return true;
         };
 
@@ -202,12 +492,13 @@ bool ConsoleSession() {
 
         bool previous_a = false, previous_b = false, previous_x = false, previous_y = false;
         bool previous_start = false, previous_up = false, previous_down = false;
+        bool previous_view = false;
         bool picker_cancel_requested = false;
         bool pad_disconnected_reported = false;
-        int focus = 0;
+        bool launching = false;
         bool scan_candidates = !game;
 
-        while (SessionRunning()) {
+        while (SessionRunning() && !launching) {
             if (pending && pending.Status() != AsyncStatus::Started) {
                 try {
                     if (pending.Status() == AsyncStatus::Completed) {
@@ -223,12 +514,12 @@ bool ConsoleSession() {
                                     "removed");
                             }
                         } else {
-                            status = "Folder selection returned no folder. Press Y to rescan USB "
-                                     "or A to browse.";
+                            status = "Folder selection returned no folder. Press Y to rescan or "
+                                     "A to browse.";
                             Blackbox::Milestone("system folder picker returned no folder");
                         }
                     } else if (pending.Status() == AsyncStatus::Canceled) {
-                        status = "Folder picker canceled. Press Y to rescan USB or A to browse.";
+                        status = "Folder picker canceled. Press Y to rescan or A to browse.";
                         if (restoring) {
                             access.Remove(Token);
                             Blackbox::Milestone(
@@ -238,14 +529,14 @@ bool ConsoleSession() {
                                 "system folder picker canceled without a folder selection");
                         }
                     } else {
-                        status = "Folder picker failed. Press Y to rescan USB or A to browse.";
+                        status = "Folder picker failed. Press Y to rescan or A to browse.";
                         Blackbox::Milestone("USB folder permission or picker operation failed");
                         if (restoring) {
                             access.Remove(Token);
                         }
                     }
                 } catch (const winrt::hresult_error&) {
-                    status = "USB folder unavailable. Press Y to rescan USB or A to browse.";
+                    status = "USB folder unavailable. Press Y to rescan or A to browse.";
                     Blackbox::Milestone("saved USB folder capability is no longer available");
                     if (restoring) {
                         access.Remove(Token);
@@ -258,7 +549,9 @@ bool ConsoleSession() {
 
             if (scan_candidates && !pending && !game) {
                 scan_candidates = false;
-                bool found_candidate = false;
+
+                // The development drive first: it is where a dev's own content is.
+                bool found_candidate = ScanDevelopmentFiles(validate);
 
                 static constexpr std::array<wchar_t, 23> kDriveOrder = {
                     L'E', L'D', L'F', L'G', L'H', L'I', L'J', L'K', L'L', L'M', L'N', L'O',
@@ -306,12 +599,13 @@ bool ConsoleSession() {
 
                 if (!game && !found_candidate) {
                     status =
-                        "No Gravity Rush 2 v1.11 dump found on USB (D:\\..Z:\\ under GR2, "
-                        "GR2port, Games\\GR2, or drive root) or LocalState\\Games. Connect USB "
-                        "and press Y to rescan, or press A to browse.";
+                        "No Gravity Rush 2 v1.11 dump found on D:\\DevelopmentFiles, on USB "
+                        "(E:\\..Z:\\ under GR2, GR2port, Games\\GR2, or the drive root) or in "
+                        "LocalState\\Games. Connect USB and press Y to rescan, or press A to "
+                        "browse.";
                     Blackbox::Milestone(
-                        "no valid dump was found across mounted USB drives; waiting for Y rescan "
-                        "or folder picker");
+                        "no valid dump was found on the development drive or mounted USB drives; "
+                        "waiting for Y rescan or folder picker");
                 }
             }
 
@@ -326,62 +620,108 @@ bool ConsoleSession() {
             const bool x = pad.buttons[int(Gr2Sdl::Pad::Button::West)];
             const bool y = pad.buttons[int(Gr2Sdl::Pad::Button::North)];
             const bool start = pad.buttons[int(Gr2Sdl::Pad::Button::Start)];
+            const bool view = pad.buttons[int(Gr2Sdl::Pad::Button::Back)];
             const bool up = pad.buttons[int(Gr2Sdl::Pad::Button::DpadUp)];
             const bool down = pad.buttons[int(Gr2Sdl::Pad::Button::DpadDown)];
             const bool a_pressed = a && !previous_a, b_pressed = b && !previous_b;
             const bool x_pressed = x && !previous_x, y_pressed = y && !previous_y;
             const bool start_pressed = start && !previous_start;
+            const bool view_pressed = view && !previous_view;
+            const bool up_pressed = up && !previous_up, down_pressed = down && !previous_down;
 
-            if (game && ((up && !previous_up) || (down && !previous_down))) {
-                focus = 1 - focus;
+            std::array<ActionRow, 4> rows{};
+            int row_count = 0;
+            if (game) {
+                rows[row_count++] = {RowId::Launch, "Launch Gravity Rush 2"};
+                rows[row_count++] = {RowId::Browse, "Choose another folder"};
+            } else {
+                rows[row_count++] = {RowId::Browse, "Browse for a folder"};
             }
+            rows[row_count++] = {RowId::Rescan, "Rescan drives"};
+            rows[row_count++] = {RowId::Logs, log_server_running ? "Stop log server"
+                                                                 : "Export logs over Wi-Fi"};
+            if (focus >= row_count) {
+                focus = row_count - 1;
+            }
+            if (up_pressed) {
+                focus = (focus + row_count - 1) % row_count;
+            }
+            if (down_pressed) {
+                focus = (focus + 1) % row_count;
+            }
+
             if (pending && pending.Status() == AsyncStatus::Started && b_pressed) {
                 pending.Cancel();
                 picker_cancel_requested = true;
-                status = "Folder picker canceled. Press Y to rescan USB or A to choose again.";
+                status = "Folder picker canceled. Press Y to rescan or A to choose again.";
                 Blackbox::Milestone("player canceled the system folder picker with B");
-            }
-
-            if (!pending && y_pressed) {
-                game.reset();
-                scan_candidates = true;
-                status = "Rescanning mounted USB drives...";
-                Blackbox::Milestone("player requested USB drive rescan with Y");
-            }
-
-            const bool choose_folder = x_pressed || (a_pressed && (!game || focus == 1));
-            const bool launch_game = game && (start_pressed || (a_pressed && focus == 0));
-            if (!pending && choose_folder) {
-                try {
-                    Pickers::FolderPicker picker;
-                    picker.SuggestedStartLocation(Pickers::PickerLocationId::ComputerFolder);
-                    picker.FileTypeFilter().Append(L"*");
-                    pending = picker.PickSingleFolderAsync();
-                    restoring = false;
-                    status = "Choose the folder holding the game and update. Press B to cancel "
-                             "the system picker.";
-                    Blackbox::Milestone(
-                        "system folder picker opened for an explicit user selection");
-                } catch (const winrt::hresult_error&) {
-                    status = "Folder picker unavailable. Connect USB and press Y to scan drives "
-                             "directly.";
-                    Blackbox::Milestone(
-                        "system folder picker refused to open; falling back to direct USB scan");
+            } else if (!pending && b_pressed && log_server_running) {
+                toggle_logs();
+            } else if (!pending) {
+                // A activates the focused row; the face buttons and Menu stay
+                // direct shortcuts, which is what the hint bar shows.
+                const RowId focused = rows[focus].id;
+                const bool activate = a_pressed;
+                if (activate || x_pressed || y_pressed || view_pressed || start_pressed) {
+                    const RowId action = activate        ? focused
+                                         : x_pressed     ? RowId::Browse
+                                         : y_pressed     ? RowId::Rescan
+                                         : view_pressed  ? RowId::Logs
+                                                         : RowId::Launch;
+                    switch (action) {
+                    case RowId::Launch:
+                        if (game) {
+                            if (GameCheck::HoldUserFolder()) {
+                                Blackbox::Milestone(
+                                    "user data folder lock acquired; attaching D3D12 scene "
+                                    "before boot");
+                                launch = *game;
+                                RenderBannerFrame(
+                                    io, fonts, "Launching Gravity Rush 2...",
+                                    "Allocating D3D12 scene arenas, pipelines, and loading "
+                                    "eboot.bin...");
+                                PumpConsoleEvents();
+                                launching = true;
+                            } else {
+                                status = "Another instance holds the user folder.";
+                                Blackbox::Milestone(
+                                    "launch refused because another process holds the user data "
+                                    "folder");
+                            }
+                        }
+                        break;
+                    case RowId::Browse:
+                        try {
+                            Pickers::FolderPicker picker;
+                            picker.SuggestedStartLocation(
+                                Pickers::PickerLocationId::ComputerFolder);
+                            picker.FileTypeFilter().Append(L"*");
+                            pending = picker.PickSingleFolderAsync();
+                            restoring = false;
+                            status = "Choose the folder holding the game and update. Press B to "
+                                     "cancel the system picker.";
+                            Blackbox::Milestone(
+                                "system folder picker opened for an explicit user selection");
+                        } catch (const winrt::hresult_error&) {
+                            status = "Folder picker unavailable. Connect USB and press Y to scan "
+                                     "drives directly.";
+                            Blackbox::Milestone(
+                                "system folder picker refused to open; falling back to direct USB "
+                                "scan");
+                        }
+                        break;
+                    case RowId::Rescan:
+                        game.reset();
+                        scan_candidates = true;
+                        focus = 0;
+                        status = "Rescanning the development drive and mounted USB drives...";
+                        Blackbox::Milestone("player requested a drive rescan with Y");
+                        break;
+                    case RowId::Logs:
+                        toggle_logs();
+                        break;
+                    }
                 }
-            } else if (!pending && launch_game) {
-                if (GameCheck::HoldUserFolder()) {
-                    Blackbox::Milestone(
-                        "user data folder lock acquired; attaching D3D12 scene before boot");
-                    launch = *game;
-                    RenderBannerFrame(
-                        io, "Launching Gravity Rush 2...",
-                        "Allocating D3D12 scene arenas, pipelines, and loading eboot.bin...");
-                    PumpConsoleEvents();
-                    break;
-                }
-                status = "Another instance holds the user folder.";
-                Blackbox::Milestone(
-                    "launch refused because another process holds the user data folder");
             }
 
             previous_a = a;
@@ -389,41 +729,28 @@ bool ConsoleSession() {
             previous_x = x;
             previous_y = y;
             previous_start = start;
+            previous_view = view;
             previous_up = up;
             previous_down = down;
 
+            const Theme::Hint game_hints[] = {
+                {"A", Theme::kGlyphA, "Select"},
+                {"X", Theme::kGlyphX, "Browse"},
+                {"Y", Theme::kGlyphY, "Rescan"},
+                {"MENU", Theme::kGlyphSystem, "Launch"},
+                {"VIEW", Theme::kGlyphSystem, "Logs"},
+            };
+            const Theme::Hint browse_hints[] = {
+                {"A", Theme::kGlyphA, "Select"},
+                {"X", Theme::kGlyphX, "Browse"},
+                {"Y", Theme::kGlyphY, "Rescan"},
+                {"VIEW", Theme::kGlyphSystem, "Logs"},
+            };
+            const Theme::Hint* hints = game ? game_hints : browse_hints;
+            const int hint_count = game ? 5 : 4;
             // A fixed logical launcher canvas is scaled to the actual RTV by the relay.
-            io.DisplaySize = ImVec2(1920.f, 1080.f);
-            io.DeltaTime = 1.f / 60.f;
-            ImGui::NewFrame();
-            ImGui::SetNextWindowPos(ImVec2(80, 80), ImGuiCond_Always);
-            ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x - 160, io.DisplaySize.y - 160),
-                                     ImGuiCond_Always);
-            ImGui::Begin("Gravity Rush 2 - Xbox Dev Mode", nullptr,
-                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize);
-            ImGui::TextWrapped("%s", status.c_str());
-            if (!selected.empty()) {
-                ImGui::TextWrapped("Folder: %s", selected.string().c_str());
-            }
-            ImGui::Separator();
-            ImGui::Text("Controls:");
-            if (game) {
-                ImGui::TextColored(focus == 0 ? ImVec4(1.0f, 0.85f, 0.25f, 1.0f)
-                                              : ImVec4(0.8f, 0.8f, 0.8f, 1.0f),
-                                   "%s Launch Gravity Rush 2", focus == 0 ? ">" : " ");
-                ImGui::TextColored(focus == 1 ? ImVec4(1.0f, 0.85f, 0.25f, 1.0f)
-                                              : ImVec4(0.8f, 0.8f, 0.8f, 1.0f),
-                                   "%s Choose another folder", focus == 1 ? ">" : " ");
-            } else {
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.25f, 1.0f),
-                                   "> Browse folder (A)  /  Rescan USB drives (Y)");
-            }
-            ImGui::TextWrapped(
-                "Up/Down: move focus   A: activate   Y: rescan USB   X: browse folder   "
-                "Menu: launch   B: cancel picker");
-            ImGui::End();
-            ImGui::Render();
-            ImGuiRelay::Capture(*ImGui::GetDrawData());
+            RenderLauncherFrame(io, fonts, status, selected.string(), log_url, rows.data(),
+                                row_count, focus, hints, hint_count);
 
             if (!PumpConsoleEvents()) {
                 break;
@@ -432,6 +759,8 @@ bool ConsoleSession() {
         if (pending && pending.Status() == AsyncStatus::Started) {
             pending.Cancel();
         }
+        // Nothing may keep listening on the network once the game is starting.
+        log_server.Stop();
     }
     ImGuiRelay::ResetSnapshots();
     if (launch && SessionRunning()) {
@@ -440,6 +769,7 @@ bool ConsoleSession() {
             return false;
         }
         Blackbox::Milestone("D3D12 scene initialized; validated dump handed to Core::Emulator::Run");
+        Session::ArmBootGuard("game_boot");
         if (!BootConsoleGame(*launch)) {
             Blackbox::Milestone("console emulator refused the selected dump before guest startup");
         }

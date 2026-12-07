@@ -225,7 +225,9 @@ void* GetProcAddress(HMODULE module, LPCSTR name);
 #define PAGE_WRITECOPY 0x08
 #define PAGE_EXECUTE 0x10
 #define PAGE_EXECUTE_READ 0x20
-#define PAGE_EXECUTE_READWRITE 0x40
+// PAGE_EXECUTE_READWRITE is deliberately absent: scripts/xbox_preflight_audit.py
+// forbids it everywhere, and no host-checked source requests it. A file that starts
+// to reference it fails this check rather than passing on a stub definition.
 #define PAGE_EXECUTE_WRITECOPY 0x80
 #endif
 #ifndef MEM_EXTENDED_PARAMETER_TYPE

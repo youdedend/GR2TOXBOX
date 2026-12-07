@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <sstream>
 #include <common/path_util.h>
 #include <common/scm_rev.h>
 #include <toml.hpp>
@@ -16,6 +17,11 @@
 #include "emulator_state.h"
 
 #include <SDL3/SDL_messagebox.h>
+
+#if defined(GR2_XBOX_UWP)
+#include "common/uwp_fs.h"
+#include "uwp/xbox_atomic_save.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -281,12 +287,26 @@ bool EmulatorSettingsImpl::Save(const std::string& serial) {
         // Builds without the Network section read the network settings from General.
         existing["General"].update(j["Network"]);
 
-        std::ofstream out(path);
+        std::ostringstream text;
+        text << std::setw(2) << existing;
+        const std::string serialized = text.str();
+#if defined(GR2_XBOX_UWP)
+        // Console: replace the file atomically and keep the previous good copy as
+        // .bak. A suspend or a power cut in the middle of a plain write would
+        // otherwise leave a truncated config.json, which the next launch cannot
+        // parse.
+        if (xbox::save::WriteFileAtomicUwp(path.wstring(), serialized.data(),
+                                           serialized.size())) {
+            return true;
+        }
+        LOG_WARNING(Config, "Atomic config write failed; writing {} directly", path.string());
+#endif
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (!out) {
             LOG_ERROR(Config, "Failed to open config for writing: {}", path.string());
             return false;
         }
-        out << std::setw(2) << existing;
+        out << serialized;
         return !out.fail();
     } catch (const std::exception& e) {
         LOG_ERROR(Config, "Error saving settings: {}", e.what());
@@ -331,8 +351,24 @@ bool EmulatorSettingsImpl::Load(const std::string& serial) {
         // ── Global config ──────────────────────────────────────────
         const auto userDir = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
         const auto configPath = userDir / "config.json";
+#if defined(GR2_XBOX_UWP)
+        // The atomic writer's .bak is the last config that was saved whole. A main
+        // file that is missing or empty is read from it rather than starting the
+        // console on defaults.
+        std::filesystem::path readPath = configPath;
+        std::filesystem::path backupPath = configPath;
+        backupPath += L".bak";
+        if ((!Common::UwpFs::IsRegularFile(readPath) ||
+             Common::UwpFs::FileSize(readPath) == 0) &&
+            Common::UwpFs::IsRegularFile(backupPath)) {
+            LOG_WARNING(Config, "config.json is missing or empty; loading {}", backupPath.string());
+            readPath = backupPath;
+        }
+#else
+        const std::filesystem::path readPath = configPath;
+#endif
 
-        if (std::ifstream in{configPath}; in.good()) {
+        if (std::ifstream in{readPath}; in.good()) {
             json gj;
             in >> gj;
 

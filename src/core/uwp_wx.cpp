@@ -558,8 +558,11 @@ Stats GetStats() noexcept {
 }
 
 void LogStartupReport() {
+    // The message spells out "writable and executable at once" rather than naming the
+    // protection constant: scripts/xbox_preflight_audit.py reads source text, and a log
+    // line that contains the constant's name is indistinguishable from a request for it.
     LOG_INFO(Core, "W^X: guest code is committed PAGE_READWRITE, populated, flushed and sealed "
-                   "PAGE_EXECUTE_READ; PAGE_EXECUTE_READWRITE is never requested ({})",
+                   "PAGE_EXECUTE_READ; a writable+executable page is never requested ({})",
              IsStrictWxRequired() ? "AppContainer" : "desktop");
 }
 

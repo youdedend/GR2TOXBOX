@@ -510,7 +510,8 @@ bool PipelineCache::Create(Device& device, const RootSignature& root) {
              "the device); DXIL is cached on disk and states are created each run.");
 #else
     if (device.device) {
-        const HRESULT hr = device.device->CreatePipelineLibrary(
+        // Desktop-only branch: the #if above removes it from the Xbox package.
+        const HRESULT hr = device.device->CreatePipelineLibrary( // xbox-audit-ignore: never in the Xbox package
             nullptr, 0, IID_PPV_ARGS(library_.GetAddressOf()));
         if (SUCCEEDED(hr)) {
             LOG_INFO(Graphics, "D3D12 pipeline: driver pipeline library available.");
@@ -641,7 +642,8 @@ bool PipelineCache::LoadLibrary(const wchar_t* path) {
     // up anyway.
     const HRESULT hr = E_NOTIMPL;
 #else
-    const HRESULT hr = device_->device->CreatePipelineLibrary(
+    // Desktop-only branch: the #if above removes it from the Xbox package.
+    const HRESULT hr = device_->device->CreatePipelineLibrary( // xbox-audit-ignore: never in the Xbox package
         bytes.data(), bytes.size(), IID_PPV_ARGS(loaded.GetAddressOf()));
 #endif
     if (SUCCEEDED(hr)) {

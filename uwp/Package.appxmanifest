@@ -116,6 +116,11 @@
     <Capability Name="internetClientServer" />
     <Capability Name="privateNetworkClientServer" />
 
+    <!-- Save data, screenshots (photo mode) and the log file live here. -->
+    <uap:Capability Name="documentsLibrary" />
+    <uap:Capability Name="picturesLibrary" />
+    <uap:Capability Name="removableStorage" />
+
     <!--
       Read the player's own dump from a USB SSD (E:\GR2, D:\GR2). Restricted
       capability: Dev Mode grants it, and it is required for a multi-gigabyte
@@ -142,10 +147,5 @@
       DevHome or by enabling 'treat UWP apps as games by default' in Dev Mode.
     -->
     <rescap:Capability Name="expandedResources" />
-
-    <!-- Save data, screenshots (photo mode) and the log file live here. -->
-    <uap:Capability Name="documentsLibrary" />
-    <uap:Capability Name="picturesLibrary" />
-    <uap:Capability Name="removableStorage" />
   </Capabilities>
 </Package>

@@ -473,7 +473,8 @@ struct ID3D12Device : ID3D12Object {
     virtual HRESULT CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, const GUID&, void**) = 0;
     virtual HRESULT CreateRootSignature(UINT, const void*, SIZE_T, const GUID&, void**) = 0;
     virtual HRESULT CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, const GUID&, void**) = 0;
-    virtual HRESULT CreatePipelineLibrary(const void*, SIZE_T, const GUID&, void**) = 0;
+    // Host-only stub declaration, so pipeline.cpp's desktop branch type-checks; never packaged.
+    virtual HRESULT CreatePipelineLibrary(const void*, SIZE_T, const GUID&, void**) = 0; // xbox-audit-ignore: host stub
 };
 struct ID3D12Device8 : ID3D12Device {};
 struct ID3D12Debug : IUnknown { virtual void EnableDebugLayer() = 0; };

@@ -33,6 +33,8 @@
 
 #include <winrt/Windows.ApplicationModel.Activation.h>
 #include <winrt/Windows.ApplicationModel.Core.h>
+// SuspendingEventArgs, SuspendingOperation and SuspendingDeferral.
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.UI.Core.h>
@@ -47,6 +49,7 @@
 #include "core/uwp_memory.h"
 #include "core/uwp_guest_arena.h"
 #include "uwp/blackbox_log.h"
+#include "uwp/xbox_session.h"
 
 // The WindowsApp.lib entry point. A UWP app's /ENTRY is main() from the app
 // model's stub, and the stub calls the Application singleton's factory, so this
@@ -80,6 +83,14 @@ public:
             // has to be rebuilt.
             view.Activated({this, &GameView::OnActivated});
             Gr2Port::Blackbox::Milestone("UWP GameView::Initialize subscribed to CoreApplicationView::Activated");
+            // The process lifetime. Suspending is the console taking the app away --
+            // the guide, a title switch, the system menu -- and it gives a few seconds
+            // of work before the process is frozen. Resuming is the other half.
+            winrt::Windows::ApplicationModel::Core::CoreApplication::Suspending(
+                {this, &GameView::OnSuspending});
+            winrt::Windows::ApplicationModel::Core::CoreApplication::Resuming(
+                {this, &GameView::OnResuming});
+            Gr2Port::Blackbox::Milestone("UWP GameView::Initialize subscribed to CoreApplication Suspending/Resuming");
         } catch (const winrt::hresult_error& e) {
             LogWinrtError("GameView::Initialize", e);
             throw;
@@ -185,6 +196,43 @@ public:
     }
 
 private:
+    void OnSuspending(const winrt::Windows::Foundation::IInspectable&,
+                      const winrt::Windows::ApplicationModel::SuspendingEventArgs& args) {
+        Gr2Port::Blackbox::Milestone("UWP app model Suspending received");
+        try {
+            // The deferral is what buys the time: the console freezes the process when
+            // it is completed, or when its deadline passes, whichever is first.
+            const auto deferral = args.SuspendingOperation().GetDeferral();
+            try {
+                Gr2Port::Uwp::Session::NotifySuspending();
+            } catch (...) {
+                Gr2Port::Blackbox::RecordException("GameView::OnSuspending::NotifySuspending",
+                                                   "unknown exception");
+            }
+            deferral.Complete();
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::OnSuspending", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::OnSuspending", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::OnSuspending", "unknown exception");
+        }
+    }
+
+    void OnResuming(const winrt::Windows::Foundation::IInspectable&,
+                    const winrt::Windows::Foundation::IInspectable&) {
+        Gr2Port::Blackbox::Milestone("UWP app model Resuming received");
+        try {
+            Gr2Port::Uwp::Session::NotifyResuming();
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::OnResuming", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::OnResuming", e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::OnResuming", "unknown exception");
+        }
+    }
+
     void OnActivated(const winrt::Windows::ApplicationModel::Core::CoreApplicationView&,
                      const winrt::Windows::ApplicationModel::Activation::IActivatedEventArgs&) {
         Gr2Port::Blackbox::Milestone("UWP activation callback received; activating CoreWindow");

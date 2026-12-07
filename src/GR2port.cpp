@@ -893,6 +893,12 @@ void InitializeConsoleSettings(const std::filesystem::path& local_state) {
     Common::Log::Setup(Common::FS::LOG_FILE);
     EmulatorSettings.Load(); UserSettings.Load();
 }
+void ResetConsoleSettingsToDefaults() {
+    EmulatorSettings.SetDefaultValues();
+    const bool saved = EmulatorSettings.Save();
+    Blackbox::Milestone(saved ? "safe mode: emulator settings reset to defaults and saved"
+                              : "safe mode: emulator settings reset, but the config could not be saved");
+}
 bool BootConsoleGame(const GameCheck::Game& validated_game) {
     if(validated_game.root.empty()) {
         Blackbox::Milestone("console boot refused: validated dump root is empty");

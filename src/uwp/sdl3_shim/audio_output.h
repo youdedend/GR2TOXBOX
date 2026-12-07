@@ -26,6 +26,14 @@ bool Open(const SDL_AudioSpec& spec);
 /// Releases the mastering voice and everything still queued against it.
 void Close();
 
+/// Stops the whole audio engine, for the app model's Suspending. Queued audio
+/// is dropped, which is what a suspended title wants: nothing may keep sounding
+/// while the console is frozen. Safe to call when nothing is open.
+void Suspend();
+
+/// Restarts the engine stopped by Suspend(). Safe to call when nothing is open.
+void Resume();
+
 /// Plays one block of samples, already in the format the device was opened with.
 ///
 /// `bytes` is a multiple of the frame size. Returns false only when the voice is

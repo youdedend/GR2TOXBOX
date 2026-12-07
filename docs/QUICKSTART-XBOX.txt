@@ -83,17 +83,45 @@ STEP 4 - PUT THE GAME FILES ON THE CONSOLE
   This costs internal space and is slower to load; USB first is better.
 
 
-STEP 5 - LAUNCH AND PICK A PRESET
-----------------------------------
+STEP 5 - LAUNCH
+---------------
   1. Start "Gravity Rush 2" from Dev Mode home.
-  2. A controller-driven launcher appears. Choose:
-       - the game path  (E:\GR2, D:\GR2, LocalState\GR2, or select a .zar)
-       - a graphics preset:
-           Xbox Series X : 4K 60 FPS        (recommended)
-                           1440p 120 FPS
-           Xbox Series S : 1080p 60 FPS     (recommended)
-                           1440p 60 FPS (with FSR)
-  3. Choose "Launch". The game boots in-process.
+  2. The launcher looks for a valid v1.11 dump, in this order:
+       - the folder it used last time
+       - D:\DevelopmentFiles, three levels deep
+       - every USB drive from E: to Z:  (GR2, GR2port, "Gravity Rush 2",
+         Games\GR2, Games\Gravity Rush 2, Games, or the drive root)
+       - LocalState\Games
+     When it finds one, "Launch Gravity Rush 2" is focused: press A.
+  3. If it finds nothing, press A to browse for the folder, or Y to rescan after
+     connecting the USB drive.
+
+  The launcher has no graphics preset to choose. It detects the console model
+  and writes it, with the preset it would recommend, to gr2toxbox_boot.log.
+
+  The game boots in the same process. If the controller disconnects while it is
+  running, the game pauses and says so; reconnect and press A to continue.
+
+
+LOGS FROM A PHONE, WITHOUT A PC
+-------------------------------
+  In the launcher, press View ("Export logs over Wi-Fi"). The screen shows a URL
+  such as  http://<xbox-ip>:8080/logs  . Open it on a phone or PC on the same
+  network to download gr2toxbox_boot.log, gr2toxbox_prev.log, gr2toxbox_crash.log
+  and the game's own log. Press View again, or B, to stop the server. Nothing
+  listens on the network unless you start it, and it never runs while the game
+  is running.
+
+
+SAFE MODE
+---------
+  If the previous launch stopped before the game had been running for 15
+  seconds, the launcher opens on a Safe Mode screen instead of the usual one:
+      A   reset the settings to their defaults and continue
+      Y   export the logs over Wi-Fi
+      B   continue without changes
+  A crash while the game is running does not reach this screen; the flag is
+  cleared once the game has presented frames for 15 seconds.
 
 
 CONTROLLER CHORDS (replacing the DualShock 4 touchpad)
@@ -127,6 +155,11 @@ TROUBLESHOOTING
   * "Game files not found"
         Your path is wrong or the dump is not v1.11. The dump must contain
         app0/eboot.bin.
+
+  * The launcher opened on "Safe Mode"
+        The previous launch did not finish. Press Y to fetch the logs from a
+        phone, B to carry on, or A to reset the settings if a setting is
+        suspect.
 
   * It runs but looks wrong
         Please attach log.txt and a screenshot to the "shader_visual_issue"

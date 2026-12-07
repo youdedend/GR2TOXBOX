@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The console-model query, as the SDK declares it. GetGamingDeviceModelInformation is
+// the call xbox_hardware_tier.h makes; only the ids that header names are listed.
+#pragma once
+#include "windows.h"
+enum GAMING_DEVICE_VENDOR_ID {
+    GAMING_DEVICE_VENDOR_ID_NONE = 0x0000,
+    GAMING_DEVICE_VENDOR_ID_MICROSOFT = 0x1414,
+};
+enum GAMING_DEVICE_DEVICE_ID {
+    GAMING_DEVICE_DEVICE_ID_XBOX_ONE = 0x0001,
+    GAMING_DEVICE_DEVICE_ID_XBOX_ONE_S = 0x0002,
+    GAMING_DEVICE_DEVICE_ID_XBOX_ONE_X = 0x0003,
+    GAMING_DEVICE_DEVICE_ID_XBOX_ONE_X_DEVKIT = 0x0004,
+    GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S = 0x0005,
+    GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S_DEVKIT = 0x0006,
+    GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X = 0x0007,
+    GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X_DEVKIT = 0x0008,
+};
+struct GAMING_DEVICE_MODEL_INFORMATION {
+    GAMING_DEVICE_VENDOR_ID vendorId;
+    GAMING_DEVICE_DEVICE_ID deviceId;
+};
+HRESULT GetGamingDeviceModelInformation(GAMING_DEVICE_MODEL_INFORMATION* information);

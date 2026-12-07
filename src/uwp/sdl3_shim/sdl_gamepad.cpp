@@ -24,6 +24,7 @@
 
 #include "uwp/sdl3_shim/chords_glue.h"
 #include "uwp/sdl3_shim/pad_state.h"
+#include "uwp/xbox_gamepad_feel.h"
 
 extern "C" void Gr2SdlSetError(const char* message);
 
@@ -127,7 +128,24 @@ void PushAxisEvent(const Gr2Sdl::Pad::Axis axis, const Sint16 value) {
 // --- The pad's lifecycle ---------------------------------------------------
 
 extern "C" void SDLCALL SDL_UpdateGamepads(void) {
-    const Gr2Sdl::Pad::State now = Gr2Sdl::Pad::Read();
+    Gr2Sdl::Pad::State now = Gr2Sdl::Pad::Read();
+
+    // Radial deadzone and response curve on both sticks, applied once here so every
+    // consumer -- the events below, the axis getters, the chord layer -- sees the
+    // same shaped values. An axial deadzone (the usual one) leaves a cross-shaped
+    // dead zone in the corners and snaps to a direction as soon as one axis leaves
+    // it; this one is a circle, and it starts from zero rather than jumping to the
+    // deadzone's edge. The triggers are not sticks and are left alone.
+    const auto shape_stick = [](float& x, float& y) {
+        const auto shaped = xbox::input::ApplyRadialDeadZone(x, y);
+        x = shaped.x;
+        y = shaped.y;
+    };
+    shape_stick(now.axes[static_cast<int>(Gr2Sdl::Pad::Axis::LeftX)],
+                now.axes[static_cast<int>(Gr2Sdl::Pad::Axis::LeftY)]);
+    shape_stick(now.axes[static_cast<int>(Gr2Sdl::Pad::Axis::RightX)],
+                now.axes[static_cast<int>(Gr2Sdl::Pad::Axis::RightY)]);
+
     const bool was_connected = g_current.connected;
     g_current = now;
 

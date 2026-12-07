@@ -1410,6 +1410,11 @@ if (GR2_XBOX_UWP)
         src/uwp/sdl3_shim/audio_output.h
         src/uwp/sdl3_shim/chords_glue.h
     )
+    # The console session's lifecycle: the crash-loop guard, the app model's
+    # suspend/resume, and the controller-disconnect pause with its overlay. It is
+    # Xbox-only (it includes the SDK's gaming-device and file APIs), so it is listed
+    # here rather than in the D3D12 backend's shared sources.
+    target_sources(gr2port PRIVATE src/uwp/xbox_session.cpp)
     # The chord layer is pure logic and is shared with the desktop self-test, so it
     # is already listed above; this is the one place the two builds have to agree
     # on it, and listing it twice would be an ODR violation rather than a warning.
@@ -1720,8 +1725,18 @@ if (TARGET spdlog)
     target_link_libraries(xbox_chords_selftest PRIVATE spdlog::spdlog fmt::fmt)
 endif()
 
+# The stick shaping is header-only, so the test needs nothing but the header.
+add_executable(xbox_gamepad_feel_selftest
+    src/tests/xbox_gamepad_feel_test.cpp
+)
+target_include_directories(xbox_gamepad_feel_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(xbox_gamepad_feel_selftest PRIVATE GR2_GAMEPAD_FEEL_SELFTEST)
+
 include(CTest)
 if (BUILD_TESTING)
+    add_test(NAME xbox_gamepad_feel COMMAND xbox_gamepad_feel_selftest)
     add_test(NAME xbox_memory_budget COMMAND xbox_memory_budget_selftest)
     add_test(NAME xbox_uwp_guest_memory COMMAND xbox_uwp_guest_memory_selftest)
     add_test(NAME xbox_guest_page_pager COMMAND xbox_guest_page_pager_selftest)
