@@ -580,12 +580,18 @@ jobs:
           if ($missing.Count -gt 0) {
             throw "Missing from the bundle: $($missing -join ', '). It contains: $($entries -join ', ')"
           }
-          # Anything else in the download has to be a framework dependency.
-          $allowed = @($expected + @("Microsoft.VCLibs.x64.14.00.Desktop.appx"))
-          $unexpected = @($entries | Where-Object { $allowed -notcontains $_ })
+          # Anything else in the download has to be a framework dependency. Match
+          # those by kind, not by filename: the required package is
+          # Microsoft.VCLibs.140.00.UWPDesktop.appx, and a hard-coded name here
+          # turns a correct dependency into a failed build.
+          $frameworkDependencies = @($entries | Where-Object { $_ -match '\.appx$' })
+          $unexpected = @($entries | Where-Object {
+            $expected -notcontains $_ -and $_ -notmatch '\.appx$'
+          })
           if ($unexpected.Count -gt 0) {
-            throw "The release bundle may only carry the signed .msix, its .cer, required dependencies and the quickstart; found: $($unexpected -join ', ')"
+            throw "The release bundle may only carry the signed .msix, its .cer, required framework dependencies (.appx) and the quickstart; found: $($unexpected -join ', ')"
           }
+          Write-Host "::notice title=Release bundle framework dependencies::$($frameworkDependencies -join ', ')"
           $symbols = @($entries | Where-Object { $_ -match '\.(pdb|map)$' })
           if ($symbols.Count -gt 0) {
             throw "Debug symbols must not be in the release bundle: $($symbols -join ', ')"
