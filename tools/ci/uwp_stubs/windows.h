@@ -110,6 +110,14 @@ DWORD GetEnvironmentVariableW(const wchar_t*,wchar_t*,DWORD);
 #if !defined(GR2_XBOX_UWP)
 PVOID AddVectoredExceptionHandler(unsigned long, LONG(CALLBACK*)(EXCEPTION_POINTERS*));
 #endif
+// GetProcessHeap/HeapCompact are the 5,120 MiB relief path in
+// uwp/xbox_session.cpp: once the console is critically short of memory the
+// session compacts the process heap rather than growing a new GPU heap. Both are
+// plain kernel32 imports the console keeps, but neither is in the stub set that
+// the precheck's GR2_XBOX_UWP compile sees, so their absence showed up as
+// "'::HeapCompact' has not been declared" rather than as a real portability bug.
+HANDLE GetProcessHeap();
+std::size_t HeapCompact(HANDLE,DWORD);
 RUNTIME_FUNCTION* RtlLookupFunctionEntry(DWORD64,DWORD64*,void*);
 void* RtlVirtualUnwind(DWORD,DWORD64,DWORD64,RUNTIME_FUNCTION*,CONTEXT*,void**,DWORD64*,void*);
 int WideCharToMultiByte(unsigned,DWORD,const wchar_t*,int,char*,int,const char*,BOOL*);
