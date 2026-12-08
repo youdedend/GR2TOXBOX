@@ -10,6 +10,7 @@
 // flag that never cleared because the console never exits cleanly.
 
 #include <cstdio>
+#include <limits>
 
 #include "uwp/xbox_guardrails.h"
 
@@ -122,6 +123,22 @@ int main() {
     EXPECT(SafeModeWindowElapsed(5000, 4000, 0) == false,
            "a clock that went backwards is not 30 s of health");
 
-    std::printf("guardrails: fence, stack-bounds, worker-cap, pressure and safe-mode tests passed\n");
+    // --- Landmine #22: DRED off by default, and the ring wraps --------------
+    EXPECT(DredEnabled(false) == false, "DRED is off unless a developer opts in");
+    EXPECT(DredEnabled(true), "dred=1 turns it on");
+    EXPECT(kCpuSubmitRingEntries == 128, "the CPU submit ring holds 128 submissions");
+    EXPECT(SubmitRingIndex(0) == 0, "serial 0 lands in slot 0");
+    EXPECT(SubmitRingIndex(127) == 127, "the last slot before the wrap");
+    EXPECT(SubmitRingIndex(128) == 0, "serial 128 reuses slot 0");
+    EXPECT(SubmitRingIndex(1000) == 1000 % 128, "serials wrap modulo the ring size");
+    EXPECT(SubmitRingIndex(std::numeric_limits<std::uint64_t>::max()) < kCpuSubmitRingEntries,
+           "even a saturated serial lands inside the ring");
+    EXPECT(SubmitRingOldest(0) == 0, "an empty ring starts at 0");
+    EXPECT(SubmitRingOldest(50) == 0, "a partly-filled ring still starts at 0");
+    EXPECT(SubmitRingOldest(128) == 0, "exactly full: the oldest entry is still serial 0");
+    EXPECT(SubmitRingOldest(200) == 72, "past full: the dump starts 128 submissions back");
+    EXPECT(SubmitRingOldest(1000) == 872, "the window stays 128 wide however long the run is");
+
+    std::printf("guardrails: fence, stack-bounds, worker-cap, pressure, DRED and safe-mode tests passed\n");
     return 0;
 }

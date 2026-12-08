@@ -30,6 +30,14 @@ void Frame(std::uint64_t frame) noexcept;
 void Pass(std::uint32_t pass) noexcept;
 void Pso(std::uint64_t hash) noexcept;
 void PsoCreated(std::uint64_t hash) noexcept;
+/// One `ExecuteCommandLists`, recorded into the 128-entry CPU submit ring
+/// (landmine #22). Lock-free, allocation-free and relaxed: DRED is off by default
+/// on the console, so this ring is the breadcrumb trail a `DEVICE_HUNG` is read
+/// from. `queue` is 0 for the graphics queue, non-zero for compute.
+void RecordSubmit(std::uint64_t frame, std::uint64_t fence, std::uint32_t queue) noexcept;
+/// Writes the ring to the boot log, oldest first. Called on the device-hang path
+/// immediately before `Flush()`, never from the exception handler.
+void DumpSubmitRing() noexcept;
 // How many pipeline states have been created this run. Atomic and lock-free, so
 // it can be read from the frame loop while a worker thread creates them.
 std::uint64_t PsoCount() noexcept;

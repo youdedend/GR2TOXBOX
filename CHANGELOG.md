@@ -32,6 +32,15 @@ decision is arithmetic, by a unit test that runs on the build host.
   `Renderer::TrimForSuspend()`, and stops the XAudio2 engine -- all *before* the
   deferral is completed, which is the deadline that matters. `Resuming` restarts
   the engine.
+- **DRED is off by default and the breadcrumbs are ours** (landmine #22):
+  `DeviceDesc::enable_dred` defaults to false and `ConfigureDred` asks the platform
+  to *force* auto-breadcrumbs and page-fault reporting off before the device is
+  created -- the per-command-list bookkeeping costs frame time on the cores the
+  guest emulates on. In its place, `Blackbox::RecordSubmit` keeps a lock-free
+  128-entry ring of the last submissions (frame, fence, PSO hash, pass, queue), and
+  the device-failure path dumps it into the boot log before flushing. A
+  `DEVICE_HUNG` report now says what the GPU had been asked to do without DRED
+  being enabled at all.
 - **A GPU hang ends the process cleanly** (landmines #22/#23): `DXGI_ERROR_DEVICE_HUNG`
   records the reason, flushes both log files and calls `TerminateProcess` without
   running a single D3D12 destructor, because those destructors fault inside
@@ -44,8 +53,10 @@ decision is arithmetic, by a unit test that runs on the build host.
 - **Memory pressure is handled in bands** (landmines #24/#31/#32): `Session` polls
   the process commit once a second against the console's pool, logs each band
   change, and compacts the process heap at the critical band (past 4,800 MiB of
-  5,120). Cold-texture eviction stays in the D3D12 allocator, which already trims
-  against its own budget every frame.
+  5,120). The allocator-side eviction half of #24/#32 is *not* wired yet and
+  `docs/XBOX_LANDMINES.md` says so: `Allocator::CreateBuffer` still ignores its
+  `evictable` flag, so there is nothing for a callback to evict until a
+  rebuildable-resource registry exists.
 - **The OS/UI core is reserved** (landmine #18): `Session::SetLocalState` enables
   the core reservation on a console and starts the periodic affinity re-walk, so
   the guest and the workers cannot starve DWM or the watchdog on a 4c/8t dev kit.

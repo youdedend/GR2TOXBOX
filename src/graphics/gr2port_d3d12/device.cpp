@@ -123,6 +123,11 @@ void ResolveCaps(IDXGIAdapter4* adapter, ID3D12Device8* device, bool tearing, Ca
 /// the desktop build has always done.
 void HandleDeviceFailure(Device& device, HRESULT hr) noexcept {
     BlackboxRecordDeviceRemoved(device.device.Get());
+    // Landmine #22: DRED is off on the console (see ConfigureDred), so the ring is
+    // the only record of what the GPU had been asked to do. It is dumped for every
+    // device failure, not just the hung one, because a reset after a hang is the
+    // usual second symptom and repeats the call with the ring already evolved.
+    Gr2Port::Blackbox::DumpSubmitRing();
     if (hr != DXGI_ERROR_DEVICE_HUNG) {
         return;
     }
@@ -137,6 +142,34 @@ void HandleDeviceFailure(Device& device, HRESULT hr) noexcept {
     Gr2Port::Blackbox::Milestone(
         "DEVICE_HUNG 0x887A0006 on a desktop build: reporting it to the caller");
 #endif
+}
+
+/// Landmine #22: DRED on or off, decided *before* the device exists.
+///
+/// `ID3D12DeviceRemovedExtendedDataSettings1` was added in Windows 10 1903 and is
+/// reachable through `D3D12GetDebugInterface` even without the SDK layers
+/// installed, which is why the console can use it at all. Every setting defaults
+/// to `FORCED_OFF`: auto-breadcrumbs cost per-command-list CPU work on the cores
+/// the guest is emulating on, and the page-fault report only becomes interesting
+/// once the device is already gone -- by which point the CPU submit ring has
+/// answered the same question for free.
+///
+/// Failures are ignored on purpose: a missing interface means "DRED stays at the
+/// platform default", which for a release build is off.
+void ConfigureDred(bool opt_in) noexcept {
+    ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
+    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&settings))) || !settings) {
+        Gr2Port::Blackbox::Milestone("DRED: settings interface unavailable; left at platform default");
+        return;
+    }
+    const D3D12_DRED_ENABLEMENT enablement =
+        Uwp::Guard::DredEnabled(opt_in) ? D3D12_DRED_ENABLEMENT_FORCED_ON
+                                        : D3D12_DRED_ENABLEMENT_FORCED_OFF;
+    settings->SetAutoBreadcrumbsEnablement(enablement);
+    settings->SetPageFaultEnablement(enablement);
+    Gr2Port::Blackbox::Milestone(Uwp::Guard::DredEnabled(opt_in)
+                                     ? "DRED: opt-in, auto-breadcrumbs and page faults FORCED_ON"
+                                     : "DRED: off by default (dred=0), auto-breadcrumbs and page faults FORCED_OFF");
 }
 
 bool EnableTearing(IDXGIFactory6* factory, bool allow) {
@@ -241,6 +274,10 @@ ComPtr<IDXGIAdapter4> PickAdapter(IDXGIFactory6* factory, const DeviceDesc& desc
 
 bool CreateDevice(const DeviceDesc& desc, Device& out) {
     out.core_window = desc.core_window != nullptr;
+
+    // Must precede D3D12CreateDevice: DRED settings are read when the device is
+    // created, and setting them afterwards is silently ignored.
+    ConfigureDred(desc.enable_dred);
 
     // --- Debug layer -------------------------------------------------------
     // Only in Debug builds and only on desktop: the Xbox package cannot load

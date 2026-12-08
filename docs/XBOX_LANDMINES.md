@@ -149,6 +149,7 @@ worker joined, publish begin/done, and the call into the guest.
 | #16 no `ALLOW_TEARING` on `CoreWindow` | `D3D12::CreateDevice` / `CreateSwapchain` (`kConsoleAllowsTearing`, `!core_window`) | `scripts/xbox_preflight_audit.py`, review |
 | #18 reserve the OS/UI cores | `Common::SetCoreReservationEnabled` + `Session::SetLocalState` | `Uwp::Guard::ReservedUiCoreCount` unit test |
 | #20 shared log handles | `Blackbox::Open` (`FILE_SHARE_READ\|WRITE\|DELETE`) | `scripts/xbox_preflight_audit.py` |
+| #22 DRED off by default, CPU submit ring | `D3D12::ConfigureDred` (`DeviceDesc::enable_dred`), `Blackbox::RecordSubmit`/`DumpSubmitRing` (128 entries) | `Uwp::Guard::DredEnabled`/`SubmitRingIndex` unit test + audit |
 | #22/#23 post-hang exit, fence retirement | `D3D12::HandleDeviceFailure`, `D3D12::WaitForFence` | `Uwp::Guard::FenceRetired` unit test |
 | #24/#31/#32 memory pressure | `Session::PollMemoryPressure`, `D3D12::Allocator::BeginFrame` | `Uwp::Guard::ClassifyPressure` unit test |
 | #28 `B` must not exit the app | `GameView::SetWindow` (`SystemNavigationManager::BackRequested`) | `scripts/xbox_preflight_audit.py` |
@@ -159,7 +160,7 @@ worker joined, publish begin/done, and the call into the guest.
 | #53 rising-edge input + per-frame consume | `Uwp::Input::Latch`, `PadInput::Consume` | `src/tests/xbox_input_latch_test.cpp` |
 | Safe Mode auto-unlatch | `Uwp::Guard::kSafeModeHealthyWindowMs` (30 s) | `Uwp::Guard::SafeModeWindowElapsed` unit test |
 
-Two of the playbook's rules are *not* applicable to this port yet, and saying so is
+Three of the playbook's rules are *not* applicable to this port yet, and saying so is
 cheaper than pretending otherwise:
 
 - **#31 (put large caches on USB, not in `LocalState`)**: the D3D12 backend keeps no
@@ -172,3 +173,13 @@ cheaper than pretending otherwise:
   resized with `ResizeBuffers` from the display plan, and `D3D12::ResizeSwapchain` already
   refuses a zero width or height. The audit fails any literal `ResizeTarget(0, 0)` so the
   rule stays true if that changes.
+- **#24/#32 *eviction*** — the pressure bands, `HeapCompact` and heap-growth refusal in
+  `Session::PollMemoryPressure` are live, but nothing registers an eviction callback:
+  `Allocator::CreateBuffer(..., bool evictable)` still drops the flag on the floor
+  (`(void)evictable`) and none of the renderer's resources can currently be rebuilt from
+  the game's own data, so `SetEvictionCallback` would have nothing to evict. Wiring it is
+  a renderer feature -- a registry of rebuildable resources plus the rebuild path -- not a
+  one-line guard, and pretending otherwise would put a callback in the hot allocation path
+  that always returns zero. The playbook's #31 has the same root cause (no on-disk cache
+  exists to relocate yet). The *policy* half of both rules is implemented and unit-tested;
+  the *reclaim* half is what is still missing.

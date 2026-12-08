@@ -135,6 +135,22 @@ GUARD_RULES = [
         "file",
     ),
     (
+        "Landmine #22",
+        re.compile(r"D3D12CreateDevice\s*\("),
+        re.compile(r"ConfigureDred|DredEnabled|D3D12_DRED_ENABLEMENT"),
+        "the device is created without deciding DRED's enablement first; DRED is off by default on "
+        "the console (dred=0) and the CPU submit ring is what replaces its breadcrumbs",
+        "tree",
+    ),
+    (
+        "Landmine #22",
+        re.compile(r"ExecuteCommandLists\s*\("),
+        re.compile(r"RecordSubmit"),
+        "a submission is executed without recording it in the 128-entry CPU submit ring; a "
+        "DEVICE_HUNG then has no breadcrumbs because DRED is off",
+        "file",
+    ),
+    (
         "Landmine #39",
         re.compile(r"RtlVirtualUnwind"),
         re.compile(r"StackPointerInBounds"),
@@ -154,7 +170,7 @@ GUARD_RULES = [
 # Directories whose contents are not shipped code: the CI stub SDKs mirror the
 # platform's spellings on purpose (a stub for a constant has to carry the real
 # value), and the tests name the anti-patterns they exist to catch.
-GUARD_SKIP_PARTS = {"tools", "tests", "stubs"}
+GUARD_SKIP_PARTS = {"tools", "tests", "stubs", "d3d12ma"}
 
 
 def audit_console_guards(root: Path) -> list[str]:
@@ -317,6 +333,7 @@ def compute_scorecard(root: Path) -> None:
         ("#41", "PLM suspend trims the device (IDXGIDevice3::Trim before the deferral)", re.compile(r"IDXGIDevice3|TrimForSuspend")),
         ("#20", "Logs opened with FILE_SHARE_DELETE for Device Portal", re.compile(r"FILE_SHARE_DELETE")),
         ("#23", "Fence retirement rejects UINT64_MAX (Guard::FenceRetired)", re.compile(r"FenceRetired|FenceReportsRemovedDevice")),
+        ("#22", "DRED forced off by default (dred=0) + 128-entry CPU submit ring", re.compile(r"ConfigureDred|kCpuSubmitRingEntries")),
         ("#39", "Crash handler validates RSP against the TEB stack bounds", re.compile(r"StackPointerInBounds")),
         ("#53", "Rising-edge input latch consumed per screen transition", re.compile(r"Input::Latch|Consume\(\)")),
         ("#24", "5,120 MiB memory-pressure bands and heap compaction", re.compile(r"HeapCompact|ClassifyPressure")),

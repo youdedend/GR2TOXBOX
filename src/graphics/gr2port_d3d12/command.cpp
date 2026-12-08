@@ -470,6 +470,11 @@ u64 CommandRing::EndFrame(CommandList& list) {
     const u64 value = SignalFence(*device_);
     frames_[current_].fence_value = value;
     ++submitted_;
+    // Landmine #22: the CPU submit ring is what stands in for DRED's
+    // auto-breadcrumbs, which the console build keeps off by default. It is
+    // recorded *after* the fence signal so the entry carries the value the GPU
+    // would have had to reach before this submission was done.
+    Blackbox::RecordSubmit(submitted_, value, 0);
     Blackbox::Frame(submitted_);
     current_ = (current_ + 1) % FramesInFlight;
     return value;

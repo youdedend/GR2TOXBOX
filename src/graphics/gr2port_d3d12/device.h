@@ -127,6 +127,12 @@ struct DeviceDesc {
     bool prefer_hdr = false;
     bool vsync = true;
     bool allow_tearing = true;
+    /// Landmine #22: DRED auto-breadcrumbs/page-faults. Off unless a developer
+    /// opts in (`dred=1`); the console build forces them off because the
+    /// per-command-list bookkeeping costs frame time on the cores the guest
+    /// emulates on, and `uwp/blackbox_log.h`'s CPU submit ring answers the same
+    /// "what was in flight" question for free. Must be set before device creation.
+    bool enable_dred = false;
     /// Strongly prefer the high-performance adapter on desktop (hybrid laptops).
     bool high_performance = true;
 };

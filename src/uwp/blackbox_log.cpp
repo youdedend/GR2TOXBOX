@@ -10,6 +10,7 @@
 #endif
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <mutex>
@@ -37,6 +38,23 @@ std::atomic_flag crashing = ATOMIC_FLAG_INIT;
 std::atomic<std::uint64_t> frame{0}, pso{0}, guest_base{GuestBase}, guest_size{GuestSize};
 std::atomic<std::uint32_t> pass{0};
 std::atomic<std::uint64_t> pso_count{0};
+
+// Landmine #22: DRED is off (Guard::DredEnabled is false unless a developer opts
+// in), so the last 128 submissions are kept on the CPU side instead. One record
+// per `CommandRing::EndFrame`, written by whichever thread submitted -- the
+// graphics queue today, the compute queue if it ever executes lists itself -- and
+// read only after a hang, so a torn record costs a garbled log line and nothing
+// else. Relaxed ordering throughout for the same reason.
+struct SubmitRecord {
+    std::uint64_t serial = 0;
+    std::uint64_t frame = 0;
+    std::uint64_t fence = 0;
+    std::uint64_t pso = 0;
+    std::uint32_t pass = 0;
+    std::uint32_t queue = 0;
+};
+SubmitRecord submit_ring[Gr2Port::Uwp::Guard::kCpuSubmitRingEntries]{};
+std::atomic<std::uint64_t> submit_serial{0};
 std::uint64_t module_size = 0;
 char ring[RingSize]{};
 std::size_t ring_begin = 0, ring_used = 0;
@@ -459,6 +477,50 @@ void PsoCreated(std::uint64_t hash) noexcept {
     pso_count.fetch_add(1, std::memory_order_relaxed); Pso(hash);
 }
 std::uint64_t PsoCount() noexcept { return pso_count.load(std::memory_order_relaxed); }
+
+void RecordSubmit(std::uint64_t frame_value, std::uint64_t fence_value, std::uint32_t queue) noexcept {
+    const std::uint64_t serial = submit_serial.fetch_add(1, std::memory_order_relaxed);
+    SubmitRecord& slot = submit_ring[Gr2Port::Uwp::Guard::SubmitRingIndex(serial)];
+    slot.serial = serial;
+    slot.frame = frame_value;
+    slot.fence = fence_value;
+    slot.pso = pso.load(std::memory_order_relaxed);
+    slot.pass = pass.load(std::memory_order_relaxed);
+    slot.queue = queue;
+}
+
+void DumpSubmitRing() noexcept {
+    const std::uint64_t total = submit_serial.load(std::memory_order_relaxed);
+    if (total == 0) {
+        Milestone("cpu submit ring: empty (no ExecuteCommandLists before the fault)");
+        return;
+    }
+    const std::uint64_t first = Gr2Port::Uwp::Guard::SubmitRingOldest(total);
+    char text[192];
+    std::snprintf(text, sizeof(text), "cpu submit ring: %llu of %llu kept, oldest first",
+                  static_cast<unsigned long long>(total - first),
+                  static_cast<unsigned long long>(Gr2Port::Uwp::Guard::kCpuSubmitRingEntries));
+    Milestone(text);
+    for (std::uint64_t serial = first; serial < total; ++serial) {
+        const SubmitRecord& slot = submit_ring[Gr2Port::Uwp::Guard::SubmitRingIndex(serial)];
+        if (slot.serial != serial) {
+            // Overwritten or never written: say so rather than reporting the frame
+            // number of whatever submit now owns the slot.
+            std::snprintf(text, sizeof(text), "submit[%llu] lost (slot reused)",
+                          static_cast<unsigned long long>(serial));
+            Milestone(text);
+            continue;
+        }
+        std::snprintf(text, sizeof(text),
+                      "submit[%llu] frame=%llu fence=%llu pso=0x%llx pass=%u queue=%s",
+                      static_cast<unsigned long long>(slot.serial),
+                      static_cast<unsigned long long>(slot.frame),
+                      static_cast<unsigned long long>(slot.fence),
+                      static_cast<unsigned long long>(slot.pso), slot.pass,
+                      slot.queue == 0 ? "gfx" : "compute");
+        Milestone(text);
+    }
+}
 std::shared_ptr<spdlog::sinks::sink> MakeSink() { Initialize(); return std::make_shared<Sink>(); }
 } // namespace Gr2Port::Blackbox
 void BlackboxRecordDeviceRemoved(ID3D12Device* device) noexcept {

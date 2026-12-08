@@ -209,6 +209,43 @@ enum class MemoryPressure : std::uint8_t {
 }
 
 // ---------------------------------------------------------------------------
+// Landmine #22 — DRED is off by default, so the breadcrumbs are ours
+// ---------------------------------------------------------------------------
+//
+// DRED (Device Removed Extended Data) has to be configured *before* the device is
+// created, and on Xbox it is the wrong thing to turn on for a shipped build: the
+// auto-breadcrumb bookkeeping is per-command-list CPU work on the same cores the
+// guest is emulating on, and the playbook's measurements put the cost squarely in
+// the frame time of the titles that can least afford it. So the console build asks
+// for DRED to be *forced off*, and the question "what was the GPU doing when it
+// hung" is answered by a ring on our side instead.
+
+/// Auto-breadcrumbs/page-faults on only when a developer opts in (`dred=1`); the
+/// default is off, and the default is what the Xbox package builds with.
+[[nodiscard]] constexpr bool DredEnabled(bool opt_in) noexcept {
+    return opt_in;
+}
+
+/// Submissions kept in the CPU submit ring: the last 128 `ExecuteCommandLists`
+/// with their frame, fence value, PSO hash, pass and queue. 128 is deliberately
+/// small -- two frame's worth at 60 Hz with room to spare -- because the ring is
+/// written from the submit thread and must never be the reason a frame misses.
+inline constexpr std::size_t kCpuSubmitRingEntries = 128;
+
+/// Where `serial` lands in the ring. Wraps at `kCpuSubmitRingEntries`, oldest
+/// record overwritten first; the dump walks it from `serial - 127` to `serial` so
+/// the lines read oldest-to-newest.
+[[nodiscard]] constexpr std::size_t SubmitRingIndex(std::uint64_t serial) noexcept {
+    return static_cast<std::size_t>(serial % kCpuSubmitRingEntries);
+}
+
+/// First serial still in the ring after `serial` submissions, i.e. where a dump
+/// starts once the ring has wrapped.
+[[nodiscard]] constexpr std::uint64_t SubmitRingOldest(std::uint64_t serial) noexcept {
+    return serial > kCpuSubmitRingEntries ? serial - kCpuSubmitRingEntries : 0;
+}
+
+// ---------------------------------------------------------------------------
 // Safe Mode — the crash-loop flag must clear itself
 // ---------------------------------------------------------------------------
 //
