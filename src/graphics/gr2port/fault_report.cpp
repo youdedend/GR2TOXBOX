@@ -8,6 +8,9 @@
 
 #include <fmt/format.h>
 #include <windows.h>
+#if defined(_MSC_VER)
+#include <intrin.h> // __readgsqword, the landmine #39 stack-bounds fallback
+#endif
 
 #include "common/logging/log.h"
 #include "common/types.h"
@@ -41,25 +44,24 @@ std::string Describe(u64 address) {
 
 // The current thread's stack bounds, or zeros when unavailable.
 //
-// The TEB is the cheap answer and the one that exists on both the console and the
-// desktop; `GetCurrentThreadStackLimits` is the documented public equivalent and
-// is used for a toolchain that does not spell `NtCurrentTeb`.
+// `GetCurrentThreadStackLimits` is the documented public answer and the primary
+// one. The GS-relative read of NT_TIB is the fallback for a build whose SDK does
+// not expose it; it deliberately uses the `__readgsqword` intrinsic rather than
+// `NtCurrentTeb()->NtTib`, because <windows.h> only forward-declares struct _TEB
+// and the struct form fails to compile without <winternl.h>
+// ("member access into incomplete type 'const struct _TEB'").
 void ThreadStackBounds(u64& base, u64& limit) {
     base = limit = 0;
-#if defined(_MSC_VER)
-    const auto* teb = NtCurrentTeb();
-    if (teb != nullptr) {
-        base = reinterpret_cast<u64>(teb->NtTib.StackBase);
-        limit = reinterpret_cast<u64>(teb->NtTib.StackLimit);
-    }
-    if (base != 0 && limit != 0) {
-        return;
-    }
-#endif
     ULONG_PTR low = 0, high = 0;
     GetCurrentThreadStackLimits(&low, &high);
     base = static_cast<u64>(high);
     limit = static_cast<u64>(low);
+#if defined(_MSC_VER) && defined(_M_X64)
+    if (base == 0 || limit == 0) {
+        base = static_cast<u64>(__readgsqword(0x08)); // NT_TIB.StackBase
+        limit = static_cast<u64>(__readgsqword(0x10)); // NT_TIB.StackLimit
+    }
+#endif
 }
 
 // The return addresses from the fault outward. A frame whose function has an exception handler

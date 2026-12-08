@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <fileapifromapp.h>
 #include <d3d12.h>
+#if defined(_MSC_VER)
+#include <intrin.h> // __readgsqword, for the landmine #39 stack bounds
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -140,13 +143,21 @@ void Remember(const char* text, std::size_t n) noexcept {
 /// crash and destroys the log it was writing.
 bool CurrentThreadStackBounds(std::uint64_t& base, std::uint64_t& limit) noexcept {
     base = limit = 0;
-#if defined(_MSC_VER)
-    const auto* teb = NtCurrentTeb();
-    if (teb == nullptr) return false;
-    base = reinterpret_cast<std::uint64_t>(teb->NtTib.StackBase);
-    limit = reinterpret_cast<std::uint64_t>(teb->NtTib.StackLimit);
+#if defined(_MSC_VER) && defined(_M_X64)
+    // GS:[0x08] and GS:[0x10] are NT_TIB.StackBase and NT_TIB.StackLimit -- the
+    // same two fields `NtCurrentTeb()->NtTib` reads, but through the intrinsic
+    // instead of the struct. <windows.h> only *declares* struct _TEB, so the
+    // struct form does not compile without <winternl.h>:
+    //   error: member access into incomplete type 'const struct _TEB'
+    // and pulling winternl.h into the crash logger for two fields is not worth
+    // it. The intrinsic is one instruction each and has no header contract.
+    base = static_cast<std::uint64_t>(__readgsqword(0x08));
+    limit = static_cast<std::uint64_t>(__readgsqword(0x10));
     return base != 0 && limit != 0;
 #else
+    // Non-MSVC is the host syntax check only: there is no console and no crash
+    // handler to guard, and reporting "unknown" keeps the caller on its
+    // unvalidated path rather than inventing bounds.
     return false;
 #endif
 }
