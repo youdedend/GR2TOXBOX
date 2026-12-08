@@ -352,6 +352,34 @@ void* CreateFileMapping2(HANDLE file, SECURITY_ATTRIBUTES* attributes, DWORD des
 BOOL VirtualFreeEx(HANDLE process, void* address, SIZE_T size, DWORD free_type);
 BOOL UnmapViewOfFile2(HANDLE process, void* base, DWORD unmap_flags);
 
+#ifndef EXCEPTION_ACCESS_VIOLATION
+#define EXCEPTION_ACCESS_VIOLATION 0xC0000005u
+#endif
+#ifndef EXCEPTION_CONTINUE_EXECUTION
+#define EXCEPTION_CONTINUE_EXECUTION (-1L)
+#endif
+#ifndef EXCEPTION_CONTINUE_SEARCH
+#define EXCEPTION_CONTINUE_SEARCH (0L)
+#endif
+
+typedef struct _EXCEPTION_RECORD {
+    DWORD ExceptionCode;
+    DWORD ExceptionFlags;
+    struct _EXCEPTION_RECORD* ExceptionRecord;
+    PVOID ExceptionAddress;
+    DWORD NumberParameters;
+    ULONG_PTR ExceptionInformation[15];
+} EXCEPTION_RECORD, *PEXCEPTION_RECORD;
+
+typedef struct _EXCEPTION_POINTERS {
+    PEXCEPTION_RECORD ExceptionRecord;
+    PVOID ContextRecord;
+} EXCEPTION_POINTERS, *PEXCEPTION_POINTERS;
+
+typedef LONG(CALLBACK* PVECTORED_EXCEPTION_HANDLER)(PEXCEPTION_POINTERS ExceptionInfo);
+
+static inline void YieldProcessor(void) {}
+
 #ifdef __cplusplus
 }
 #endif

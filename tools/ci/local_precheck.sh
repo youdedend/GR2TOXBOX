@@ -1277,7 +1277,8 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
                 "display_mode_test:display:GR2_DISPLAY_SELFTEST" \
                 "xbox_gamepad_feel_test:feel:GR2_GAMEPAD_FEEL_SELFTEST" \
                 "xbox_input_latch_test:latch:GR2_INPUT_LATCH_SELFTEST" \
-                "xbox_guardrails_test:guardrails:GR2_GUARDRAILS_SELFTEST"; do
+                "xbox_guardrails_test:guardrails:GR2_GUARDRAILS_SELFTEST" \
+                "xbox_demand_commit_test:demand_commit:GR2_DEMAND_COMMIT_SELFTEST"; do
         test=${pair%%:*}
         rest=${pair#*:}
         name=${rest%%:*}
@@ -1293,6 +1294,8 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             # Header-only: fence retirement, stack bounds, worker caps, memory
             # pressure bands and the Safe Mode window (landmines #18/23/24/30-32/39/40).
             guardrails) srcs=(src/tests/xbox_guardrails_test.cpp) ;;
+            # Header-only: Xbox UWP VEH demand-commit range table.
+            demand_commit) srcs=(src/tests/xbox_demand_commit_test.cpp) ;;
         esac
         # fmt::vformat is a compiled symbol, so the test binaries link fmt itself.
         # spdlog links fmt as a dependency, but these tests use fmt directly.
