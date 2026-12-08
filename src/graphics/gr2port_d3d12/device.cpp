@@ -720,7 +720,7 @@ void TrimForSuspend(Device& device) {
     if (!device.device) {
         return;
     }
-    if (device.graphics_queue && device.timeline_fence && !device.device_lost) {
+    if (device.graphics_queue && device.timeline_fence) {
         const u64 fence = SignalFence(device);
         if (fence != 0) {
             WaitForFence(device, fence);
