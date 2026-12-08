@@ -43,6 +43,7 @@
 #include "uwp/xbox_wifi_log_server.h"
 #include "common/logging/log.h"
 #include "common/uwp_fs.h"
+#include "common/stb.h"
 #include "imgui/imgui_texture.h"
 #include "imgui/renderer/font_stack.h"
 
@@ -56,12 +57,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <span>
+#include <windows.h>
 #include <optional>
 #include <string>
 #include <thread>
@@ -322,83 +327,126 @@ LauncherFonts LoadLauncherFonts(ImGuiIO& io) {
 /// A missing or undecodable file is not an error: the painted backdrop in
 /// `DrawBackdrop` is the fallback, which is why every draw path works with
 /// `art == nullptr`.
+struct LauncherTextureDeleter {
+    void operator()(ImGui::Texture* texture) const {
+        ImGuiRelay::Forget(texture);
+        delete texture;
+    }
+};
+
 struct KeyArt {
-    ImGui::RefCountedTexture texture;
+    std::unique_ptr<ImGui::Texture, LauncherTextureDeleter> texture;
     int width = 0;
     int height = 0;
 
-    [[nodiscard]] bool Valid() const {
-        const auto image = texture.GetTexture();
-        return image.im_id != nullptr && image.width > 0;
-    }
-    [[nodiscard]] ImTextureID Id() const { return texture.GetTexture().im_id; }
+    [[nodiscard]] bool Valid() const { return texture != nullptr; }
+    [[nodiscard]] ImTextureID Id() const { return texture.get(); }
 };
 
-/// The launcher's own key art, shipped inside the package.
-///
-/// Before a dump is chosen there is no `pic1.png` to show, and Home drew only
-/// the painted skyline -- which made the first screen a player ever sees the
-/// plainest one. This is the same official art, dimmed and pre-shaded on the
-/// build host by `tools/art/make_uwp_assets.py`, so it costs one decode at
-/// startup and nothing at run time.
-///
-/// A missing file is not an error: the painted backdrop in `DrawBackdrop` is
-/// still the floor, and this only raises it.
-KeyArt LoadPackagedArt() {
-    KeyArt art;
-    try {
-        const auto installed =
-            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
-        const std::filesystem::path dir{installed.Path().c_str()};
-        auto texture = ImGui::RefCountedTexture::DecodePngFile(dir / "Assets" / "default_backdrop.png");
-        const auto image = texture.GetTexture();
-        if (image.im_id != nullptr && image.width > 0 && image.height > 0) {
-            art.texture = std::move(texture);
-            art.width = static_cast<int>(image.width);
-            art.height = static_cast<int>(image.height);
-            Blackbox::Milestone("launcher key art: packaged default backdrop decoded");
-            return art;
-        }
-    } catch (...) {
-        // Package::Current() throws off-package; the painted backdrop covers it.
+// The launcher runs before ImGui::Core starts its texture worker. Decode on
+// this thread and register the pixels now, so the next Capture can see them.
+constexpr std::size_t kMaxLauncherPngBytes = 16 * 1024 * 1024;
+
+KeyArt DecodeLauncherPng(std::span<const u8> bytes, const char*& reason) {
+    constexpr int max_extent = 4096;
+    int width = 0, height = 0;
+    if (bytes.empty() || bytes.size() > kMaxLauncherPngBytes) {
+        reason = "PNG is empty or exceeds the encoded size limit";
+        return {};
     }
+    const int size = static_cast<int>(bytes.size());
+    if (!stbi_info_from_memory(bytes.data(), size, &width, &height, nullptr)) {
+        reason = stbi_failure_reason();
+        return {};
+    }
+    if (width <= 0 || height <= 0 || width > max_extent || height > max_extent) {
+        reason = "PNG dimensions out of range";
+        return {};
+    }
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
+        stbi_load_from_memory(bytes.data(), size, &width, &height, nullptr, 4), stbi_image_free};
+    if (!pixels) {
+        reason = stbi_failure_reason();
+        return {};
+    }
+    KeyArt art;
+    art.texture.reset(new ImGui::Texture);
+    art.width = width;
+    art.height = height;
+    ImGuiRelay::KeepPixels(art.texture.get(), pixels.get(), width, height);
     return art;
 }
 
-/// The nine Xbox button sprites, decoded once from `Assets/icons/` beside the
-/// executable's install location.
-///
-/// Kept in a struct rather than free globals so the texture objects outlive every
-/// frame that draws them; `RefCountedTexture` releases on destruction, and the
-/// pointer the draw list holds is the address of the cache entry, not a copy.
+KeyArt LoadInstalledPng(const std::filesystem::path& path) {
+    const auto fail = [&](const std::string& reason) {
+        Blackbox::Milestone(("launcher PNG: " + Utf8(path) + ": " + reason).c_str());
+        return KeyArt{};
+    };
+    errno = 0;
+    const std::unique_ptr<std::FILE, decltype(&std::fclose)> file{
+        Common::UwpFs::OpenCFile(path, "rb"), std::fclose};
+    if (!file) {
+        const auto error = GetLastError();
+        const int crt_error = errno;
+        return fail(crt_error != 0 ? "FromApp stream open failed (CRT errno " +
+                                         std::to_string(crt_error) + ")"
+                                   : "FromApp file open failed (Win32 " +
+                                         std::to_string(error) + ")");
+    }
+    if (std::fseek(file.get(), 0, SEEK_END) != 0) {
+        return fail("could not seek to end of PNG");
+    }
+    const long size = std::ftell(file.get());
+    if (size <= 0 || static_cast<std::size_t>(size) > kMaxLauncherPngBytes ||
+        std::fseek(file.get(), 0, SEEK_SET) != 0) {
+        return fail("could not determine a valid PNG size or rewind the file");
+    }
+    std::vector<u8> bytes(static_cast<std::size_t>(size));
+    if (std::fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) {
+        return fail("short read");
+    }
+    const char* reason = nullptr;
+    auto art = DecodeLauncherPng(bytes, reason);
+    return art.Valid() ? std::move(art) : fail(reason ? reason : "PNG decode failed");
+}
+
+std::filesystem::path InstalledAssets() {
+    const auto installed = winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
+    return std::filesystem::path{installed.Path().c_str()} / "Assets";
+}
+
+KeyArt LoadPackagedArt() {
+    try {
+        return LoadInstalledPng(InstalledAssets() / "default_backdrop.png");
+    } catch (...) {
+        Blackbox::Milestone("launcher key art: could not load Assets/default_backdrop.png");
+        return {};
+    }
+}
+
 struct PadGlyphIcons {
-    ImGui::RefCountedTexture textures[Launcher::kGlyphIconCount];
+    KeyArt textures[Launcher::kGlyphIconCount];
 };
 
 PadGlyphIcons LoadPadGlyphIcons() {
     PadGlyphIcons icons;
+    std::filesystem::path dir;
     try {
-        const auto installed =
-            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
-        const std::filesystem::path dir{installed.Path().c_str()};
-        int loaded = 0;
-        for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
-            auto texture = ImGui::RefCountedTexture::DecodePngFile(
-                dir / "Assets" / "icons" / Launcher::kGlyphIconFiles[i]);
-            if (texture.GetTexture().im_id != nullptr) {
-                icons.textures[i] = std::move(texture);
-                ++loaded;
-            }
-        }
-        char note[96];
-        std::snprintf(note, sizeof(note), "launcher icons: %d of %d Xbox button sprites decoded",
-                      loaded, Launcher::kGlyphIconCount);
-        Blackbox::Milestone(note);
+        dir = InstalledAssets() / "icons";
     } catch (...) {
-        // Outside a package there is no install location. Every draw site falls
-        // back to the drawn badge, so a failure here costs the pictures, not the UI.
-        Blackbox::Milestone("launcher icons: not packaged; hint glyphs use the drawn fallback");
+        Blackbox::Milestone("launcher icons: Package::Current().InstalledLocation() unavailable for Assets/icons");
+        return icons;
     }
+    int loaded = 0;
+    for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
+        const auto path = dir / Launcher::kGlyphIconFiles[i];
+        icons.textures[i] = LoadInstalledPng(path);
+        loaded += icons.textures[i].Valid();
+    }
+    char note[96];
+    std::snprintf(note, sizeof(note), "launcher icons: %d of %d Xbox button sprites decoded",
+                  loaded, Launcher::kGlyphIconCount);
+    Blackbox::Milestone(note);
     return icons;
 }
 
@@ -408,14 +456,11 @@ KeyArt LoadKeyArt() {
         if (bytes.empty()) {
             continue;
         }
-        auto texture = ImGui::RefCountedTexture::DecodePngTexture(std::move(bytes));
-        const auto image = texture.GetTexture();
-        if (image.im_id == nullptr || image.width == 0 || image.height == 0) {
+        const char* reason = nullptr;
+        art = DecodeLauncherPng(bytes, reason);
+        if (!art.Valid()) {
             continue;
         }
-        art.texture = std::move(texture);
-        art.width = static_cast<int>(image.width);
-        art.height = static_cast<int>(image.height);
         Blackbox::Milestone("launcher key art: sce_sys/pic1.png decoded");
         return art;
     }
@@ -709,6 +754,7 @@ void Draw(ImGuiIO& io, const UiModel& model, const Navigator& nav, const Launche
     (void)art;
     Launcher::Ui::DrawScreen(io, model, nav, fonts.hero, fonts.body, fonts.title, fonts.hint,
                    notice_headline, notice_body, notice_error);
+    ImGuiRelay::Capture(*ImGui::GetDrawData());
 }
 
 // ---------------------------------------------------------------------------
@@ -735,7 +781,9 @@ struct SessionState {
     /// The decoded key art. Lives for the session, because decoding a 1 MiB PNG
     /// on every frame is not something a menu may do.
     KeyArt art{};
+    bool art_dirty = true;
     PadGlyphIcons glyph_icons{};
+    bool glyph_icons_loaded = false;
 
     xbox::net::WifiLogServer log_server;
     bool log_server_running = false;
@@ -813,22 +861,22 @@ struct SessionState {
         debug.fps = model.live.fps;
         debug.frame_ms = model.live.frame_ms;
         model.hdr_supported = Renderer::HdrSupported();
-        if (!art.Valid()) {
+        if (art_dirty) {
+            art_dirty = false;
             // The dump's own art wins; the packaged backdrop is the fallback so
             // Home is never bare, not a replacement for the real key art.
-            art = LoadKeyArt();
+            art = game ? LoadKeyArt() : KeyArt{};
             if (!art.Valid()) {
                 art = LoadPackagedArt();
             }
         }
         ApplyKeyArt();
-        if (glyph_icons.textures[0].GetTexture().im_id == nullptr) {
+        if (!glyph_icons_loaded) {
+            glyph_icons_loaded = true;
             glyph_icons = LoadPadGlyphIcons();
         }
         for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
-            const auto image = glyph_icons.textures[i].GetTexture();
-            model.pad_glyphs[i].id =
-                image.im_id == nullptr ? nullptr : static_cast<void*>(image.im_id);
+            model.pad_glyphs[i].id = glyph_icons.textures[i].Id();
         }
     }
 
@@ -847,6 +895,7 @@ struct SessionState {
     bool Adopt(const std::filesystem::path& folder) {
         std::string error;
         auto checked = GameCheck::ValidateFolder(folder, error);
+        art_dirty = true;
         if (!checked) {
             game.reset();
             model.game.validated = false;
@@ -1079,6 +1128,7 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
             in.Consume();
         } else if (go_rescan) {
             session.game.reset();
+            session.art_dirty = true;
             session.model.game.validated = false;
             session.model.game.folder.clear();
             session.model.game.detail.clear();

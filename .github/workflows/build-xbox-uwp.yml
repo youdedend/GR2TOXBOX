@@ -617,6 +617,14 @@ jobs:
           if (@($inner | Where-Object { $_ -match '\.(pdb|map)$' }).Count -gt 0) {
             throw "Debug symbols must not be staged in the MSIX"
           }
+          $glyphs = "a", "b", "x", "y", "lb", "rb", "dpad", "view", "menu"
+          $launcherAssets = @("Assets/default_backdrop.png") + @($glyphs | ForEach-Object { "Assets/icons/xbox_${_}.png" })
+          $normalizedInner = @($inner | ForEach-Object { $_.Replace('\', '/') })
+          $missingAssets = @($launcherAssets | Where-Object { $normalizedInner -cnotcontains $_ })
+          if ($missingAssets.Count -gt 0) {
+            throw "Missing from the MSIX launcher assets: $($missingAssets -join ', ')"
+          }
+          Write-Host "::notice title=Verified launcher sprites::All 9 Assets/icons Xbox PNGs and the default backdrop are in the MSIX"
           # Keep actual archive evidence available through the check-run API,
           # not solely through external Actions log/artifact storage hosts.
           Write-Host "::notice title=Verified actual Xbox zip entries::$($entries -join ', ')"

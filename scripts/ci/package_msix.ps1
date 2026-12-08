@@ -95,6 +95,7 @@ Set-Content -Path (Join-Path $StageDir "AppxManifest.xml") -Value $manifest -Enc
 
 # Visual assets.
 Copy-Item -Recurse "uwp/Assets" (Join-Path $StageDir "Assets")
+Copy-Item "src/graphics/gr2port_d3d12/uwp/default_backdrop.png" (Join-Path $StageDir "Assets/default_backdrop.png")
 
 # Runtime DLLs: everything next to the executable that the package needs. The
 # UWP CRT and the packaged dependencies come from the CMake install layout.

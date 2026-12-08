@@ -424,7 +424,7 @@ fi
 # SDK demands -- the failures that otherwise surface only on the Windows runner or,
 # worse, on the console.
 if ! "$CXX" "${CXXFLAGS[@]}" -Itools/ci/uwp_stubs -I"$DEPS_ROOT/sdl3/include" \
-        -I"$DEPS_ROOT/imgui" '-DIMGUI_USER_CONFIG="imgui/imgui_config.h"' -DGR2_XBOX_UWP=1 \
+        -I"$DEPS_ROOT/imgui" -Iexternals/stb '-DIMGUI_USER_CONFIG="imgui/imgui_config.h"' -DGR2_XBOX_UWP=1 \
         -fsyntax-only src/graphics/gr2port_d3d12/uwp/uwp_launcher.cpp 2>"$OUT/err"; then
     echo "  FAIL UWP launcher WinRT contracts"
     cat "$OUT/err"
@@ -1322,7 +1322,7 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
         "$DEPS_ROOT/imgui/imgui.cpp" "$DEPS_ROOT/imgui/imgui_draw.cpp" \
         "$DEPS_ROOT/imgui/imgui_tables.cpp" "$DEPS_ROOT/imgui/imgui_widgets.cpp" \
         -o "$OUT/snapshot" 2>"$OUT/err" && "$OUT/snapshot"; then
-        echo "  ok   ImGui immutable snapshot lifetime/concurrent publication test"
+        echo "  ok   ImGui snapshot and launcher Frame 1 → Frame 2 tests"
     else
         echo "  FAIL ImGui snapshot test"; cat "$OUT/err"
         failures=$((failures + 1))

@@ -341,19 +341,8 @@ inline void DrawHintBar(ImFont* hint, const Hint* hints, int count, const UiMode
     ImGui::PopFont();
 }
 
-/// Starts one page: a new ImGui frame, the painted backdrop on the background
-/// list, then the full-screen borderless window every page draws into.
-///
-/// NewFrame() has to come first -- the background draw list does not exist
-/// before it -- which is why the backdrop is drawn in here rather than at each
-/// call site. Key art, when the dump has any, is drawn by the caller immediately
-/// after this call and before its own cards.
-inline void BeginPage(ImGuiIO& io, ImVec2 size, const UiModel::KeyArtView& art = {}) {
-    if (size.x <= 0.0f || size.y <= 0.0f) {
-        size = ImVec2(Layout::kCanvasW, Layout::kCanvasH);
-    }
-    io.DisplaySize = size;
-    ImGui::NewFrame();
+/// Opens the page window inside the frame owned by DrawScreen.
+inline void BeginPage(ImVec2 size, const UiModel::KeyArtView& art = {}) {
     // Order matters, and it was wrong: the painted backdrop is opaque, so drawing
     // it *after* the key art painted over the art completely. `pic1.png` from a
     // dump had therefore never been visible -- every screenshot with a validated
@@ -544,7 +533,7 @@ inline void DrawHome(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* bo
                      ImFont* title, ImFont* hint, const Navigator& nav) {
     const auto& t = Theme::GravityRush;
     const bool safe = nav.screen == Screen::SafeMode;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model,
                safe ? "STARTED WITHOUT LAST SESSION'S SETTINGS" : "XBOX SERIES X|S   -   DIRECT3D 12",
@@ -724,7 +713,7 @@ inline void DrawHome(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* bo
 inline void DrawUsbBrowser(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* body,
                            ImFont* title, ImFont* hint, const Navigator& nav) {
     const auto& t = Theme::GravityRush;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model, "ANY FOLDER  -  NO FIXED NAME REQUIRED", "CHOOSE GAME FOLDER");
 
@@ -956,7 +945,7 @@ inline void DrawUsbBrowser(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFo
 inline void DrawOptions(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* body,
                         ImFont* title, ImFont* hint, const Navigator& nav) {
     const auto& t = Theme::GravityRush;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model, "PRESS LB / RB TO CHANGE CATEGORY", "OPTIONS");
 
@@ -1101,7 +1090,7 @@ inline void DrawOptions(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont*
 inline void DrawDebug(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* body,
                       ImFont* title, ImFont* hint, const Navigator& nav) {
     const auto& t = Theme::GravityRush;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model, "LB / RB SWITCHES PANE   -   LB + RB + VIEW TOGGLE", "DEBUG");
 
@@ -1280,7 +1269,7 @@ inline void DrawDebug(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* b
 inline void DrawShaderPrep(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* body,
                            ImFont* title, ImFont* hint) {
     const auto& t = Theme::GravityRush;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model, "ONE PIPELINE PER SHADER  -  CACHED FOR THIS SESSION",
                "PREPARING SHADERS");
@@ -1429,7 +1418,7 @@ inline void DrawNotice(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* 
                        const char* eyebrow, const char* headline, const std::string& lines,
                        bool is_error) {
     const auto& t = Theme::GravityRush;
-    BeginPage(io, io.DisplaySize, model.key_art);
+    BeginPage(io.DisplaySize, model.key_art);
     ImDrawList* d = ImGui::GetWindowDrawList();
     DrawHeader(hero, body, hint, model, eyebrow, headline);
 
@@ -1491,6 +1480,10 @@ inline void DrawNotice(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* 
 inline void DrawScreen(ImGuiIO& io, const UiModel& model, const Navigator& nav, ImFont* hero,
                        ImFont* body, ImFont* title, ImFont* hint, const std::string& notice_headline,
                        const std::string& notice_body, bool notice_error) {
+    if (io.DisplaySize.x <= 0.0f || io.DisplaySize.y <= 0.0f) {
+        io.DisplaySize = ImVec2(Layout::kCanvasW, Layout::kCanvasH);
+    }
+    ImGui::NewFrame();
     switch (nav.screen) {
     case Screen::Home:
     case Screen::SafeMode:
@@ -1519,6 +1512,8 @@ inline void DrawScreen(ImGuiIO& io, const UiModel& model, const Navigator& nav, 
     default:
         break;
     }
+    // Close even a no-page frame, before capture or any event/present early exit.
+    ImGui::Render();
 }
 
 } // namespace Gr2Port::Uwp::Launcher::Ui

@@ -497,7 +497,6 @@ bool RenderPage(const char* out_dir, const char* file, const UiModel& model_in, 
     // The page's own entry point. This is the shipping code.
     Ui::DrawScreen(io, model, nav, fonts.hero, fonts.body, fonts.title, fonts.hint, headline,
                    body_text, error);
-    ImGui::Render();
 
     ImDrawData* dd = ImGui::GetDrawData();
     if (dd == nullptr || dd->CmdListsCount == 0) {

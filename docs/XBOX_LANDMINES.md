@@ -107,7 +107,7 @@
 ## Project-verified landmines (GR2TOXBOX)
 
 These came from this port's own Series S boots rather than from another team's
-project, so they are recorded here and not upstream. They are numbered `P1`-`P4`
+project, so they are recorded here and not upstream. They are numbered `P1`-`P5`
 so they cannot be confused with the playbook's #16-55 above; the commit after each
 one is where the fix landed.
 
@@ -141,6 +141,15 @@ The shape of the log is the diagnostic: `t=74953` then `t=370734`. A gap with no
 breadcrumb in it is indistinguishable from a hang *and* from slow work, which is why
 every step of a handoff across threads now logs one: worker exiting, loop exited,
 worker joined, publish begin/done, and the call into the guest.
+
+P5. **Own the launcher ImGui frame before pumping CoreWindow (`81946ad` boot):**
+The first swapchain present succeeded with no launcher draw data, then the second
+`NewFrame()` asserted because the first was still open. `DrawScreen()` now pairs
+`NewFrame()` with `Render()`, and the launcher publishes the rendered snapshot before
+pumping events. The launcher also runs before the gameplay texture worker starts:
+read packaged icons through FromApp from the absolute `InstalledLocation`, decode
+synchronously, and register their pixels before capture. CI checks the exact icon
+paths inside the signed MSIX; the host snapshot test draws Notice → Home/Safe Mode.
 
 ## How these rules are enforced here
 
