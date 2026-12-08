@@ -65,6 +65,35 @@ void TestBasicLookupAndClamping() {
     CHECK(prot == kReadOnly);
 }
 
+void TestSeriesSMappingPolicy() {
+    using Core::Xbox::IsDemandCommitRange;
+    CHECK(!IsDemandCommitRange(0x1b08000ull, 0x800000ull));
+    CHECK(!IsDemandCommitRange(Core::Xbox::EarlyGuestBase - 1, 0x800000ull));
+    CHECK(IsDemandCommitRange(Core::Xbox::EarlyGuestBase, 0x800000ull));
+    CHECK(!IsDemandCommitRange(0x500000000ull, Core::Xbox::DemandCommitEagerThreshold));
+
+    // Base and size pairs from the e21a7ae Series S boot, all below USER_MIN.
+    struct Mapping { std::uint64_t base, size; };
+    constexpr Mapping pools[] = {{0x200000000ull, 0x13a0c000ull},
+                                 {0x240000000ull, 0x3df00000ull},
+                                 {0x400000000ull, 0x03f00000ull},
+                                 {0x500000000ull, 0xba8d0000ull}};
+    Core::Xbox::DemandCommitTable table;
+    for (const auto [base, size] : pools) {
+        if (IsDemandCommitRange(base, size)) {
+            CHECK(table.Register(base, size, kReadWrite));
+        }
+        std::uint64_t chunk_base = 0, chunk_size = 0;
+        std::uint32_t prot = 0;
+        CHECK(table.LookupChunk(base + 0x12345, chunk_base, chunk_size, prot));
+        CHECK(chunk_base == base + kChunk && chunk_size == kChunk && prot == kReadWrite);
+        CHECK(table.LookupChunk(base + size - 1, chunk_base, chunk_size, prot));
+        CHECK(chunk_base + chunk_size == base + size);
+        CHECK(!table.LookupChunk(base + size, chunk_base, chunk_size, prot));
+    }
+    CHECK(table.Count() == std::size(pools));
+}
+
 void TestSplitOnUnregister() {
     Core::Xbox::DemandCommitTable t;
     constexpr std::uint64_t base = 0x200000000ull;
@@ -140,6 +169,7 @@ void TestTableCapacityAndOverflow() {
 
 int main() {
     TestBasicLookupAndClamping();
+    TestSeriesSMappingPolicy();
     TestSplitOnUnregister();
     TestUpdateProtectionAndCoalesce();
     TestTableCapacityAndOverflow();

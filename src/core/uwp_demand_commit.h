@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/uwp_guest_arena.h"
+
 namespace Core::Xbox {
 
 /// Commit granularity for demand-committed guest regions (64 KiB).
@@ -18,6 +20,13 @@ inline constexpr std::uint64_t DemandCommitChunkSize = 64ull * 1024ull;
 /// Mappings at or below this threshold (4 MiB) commit eagerly so guest stacks,
 /// TLS blocks, and small control buffers never take demand-commit faults.
 inline constexpr std::uint64_t DemandCommitEagerThreshold = 4ull * 1024ull * 1024ull;
+
+/// Xbox's large guest pools can be below the generic PS4 USER_MIN (64 GiB).
+/// Keep low ELF/PRX mappings eager; file/execute/VEH checks are separate.
+[[nodiscard]] constexpr bool IsDemandCommitRange(std::uint64_t base,
+                                                  std::uint64_t size) noexcept {
+    return base >= EarlyGuestBase && size > DemandCommitEagerThreshold;
+}
 
 /// Fixed-capacity, allocation-free table of demand-committed guest virtual
 /// ranges. Designed to be queried from a Vectored Exception Handler under a

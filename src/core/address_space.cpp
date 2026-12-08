@@ -729,17 +729,14 @@ struct AddressSpace::Impl {
 
 #if defined(GR2_XBOX_UWP)
         (void)protections;
-        // Demand-commit large (> 4 MiB) anonymous non-executable guest mappings
-        // in USER_AREA (>= USER_MIN) via VEH so upfront multi-GiB PS4 direct/
-        // flexible reservations only charge Xbox's 5,120 MiB commit pool for
-        // pages the game actually touches. Low SYSTEM_MANAGED ELF/PRX module
-        // segments (< USER_MIN) stay eagerly committed for linker relocations
-        // and W^X patching.
+        // GR2's large direct/flexible pools live above the Xbox early guest
+        // base (4 GiB), including below the generic USER_MIN (64 GiB). Use
+        // VEH to back those pools on first touch, but keep low ELF/PRX module
+        // segments eager for relocations and W^X patching.
         const bool can_demand_commit =
             veh_handle != nullptr && fd == -1 && !region->exec_capable &&
             prot != PAGE_EXECUTE && prot != PAGE_EXECUTE_READ &&
-            virtual_addr >= USER_MIN &&
-            size > Core::Xbox::DemandCommitEagerThreshold;
+            Core::Xbox::IsDemandCommitRange(virtual_addr, size);
         if (can_demand_commit) {
             LockDemandCommit();
             const bool registered = demand_commit_table.Register(virtual_addr, size, prot);
@@ -749,6 +746,8 @@ struct AddressSpace::Impl {
                 if (phys_addr != -1 && phys_addr < DirectMemoryEnd()) {
                     RestoreDirectSlicesLocked(phys_addr, ptr, size, true, prot);
                 }
+                LOG_INFO(Core, "Xbox demand-commit registered: va={:#x} size={} MiB prot={:#x}",
+                         virtual_addr, size / 1_MB, prot);
                 return ptr;
             }
         }
