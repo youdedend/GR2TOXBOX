@@ -276,11 +276,13 @@ private:
     /// Every launcher screen draws its own "B goes back" affordance, and the game
     /// maps B itself; the shell's back request is never what the player meant, so
     /// it is always consumed. An unhandled one closes the whole app.
-    // TypedEventHandler<SystemNavigationManager, BackRequestedEventArgs>: the
-    // sender parameter is the manager itself. Taking IInspectable there compiles
-    // against a loose stub and fails against the real projection, so the signature
-    // is spelled out.
-    void OnBackRequested(const winrt::Windows::UI::Core::SystemNavigationManager&,
+    // `EventHandler<BackRequestedEventArgs>`, not
+    // `TypedEventHandler<SystemNavigationManager, ...>`: the sender really is
+    // IInspectable here. The 26100 projection rejects a manager-typed first
+    // parameter with "no viable conversion from 'const IInspectable' to
+    // 'const SystemNavigationManager'", which is delegate contravariance and not
+    // an overload choice.
+    void OnBackRequested(const winrt::Windows::Foundation::IInspectable&,
                          const winrt::Windows::UI::Core::BackRequestedEventArgs& args) {
         try {
             args.Handled(true);
