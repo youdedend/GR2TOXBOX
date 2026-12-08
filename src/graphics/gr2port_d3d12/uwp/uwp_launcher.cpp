@@ -1064,8 +1064,8 @@ void ApplyOptionStep(SessionState& session, const OptionRow& row, int delta) {
 }
 
 /// One launcher frame: read the pad, feed the state machine, fill the model, draw,
-/// present. Returns false when the session should end.
-bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
+/// present. Launch intent and session stop are distinct outcomes.
+TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
                   const std::string& notice_headline, const std::string& notice_body,
                   bool notice_error) {
     PadInput in = ReadPad();
@@ -1107,21 +1107,20 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
             session.nav.home_focus = WrapFocus(session.nav.home_focus, 1, count);
         }
         const int focused = ClampFocus(session.nav.home_focus, count);
-        const bool launch_row = session.game.has_value() && focused == 0;
+        session.nav.home_focus = focused;
         const bool browse_row = session.game.has_value() ? focused == 1 : focused == 0;
         const bool rescan_row = session.game.has_value() ? focused == 2 : focused == 1;
         const bool logs_row = session.game.has_value() ? focused == 3 : focused == 2;
 
-        const bool go_launch = in.a_pressed && launch_row;
+        const auto launch_intent = HomeLaunchIntent(session.nav, session.game.has_value(), in.a_pressed);
         const bool go_browse = (in.a_pressed && browse_row) || in.x_pressed;
         const bool go_rescan = (in.a_pressed && rescan_row) || in.y_pressed;
         const bool go_logs = (in.a_pressed && logs_row) || in.view_pressed;
 
-        if (go_launch) {
-            session.nav.home_focus = 0;
+        if (launch_intent == TickResult::LaunchRequested) {
             // The caller owns the launch: it needs the banner loop and the
             // scene-attachment handoff, and this function stays about one frame.
-            return false;
+            return launch_intent;
         }
         if (go_browse) {
             session.OpenBrowser();
@@ -1305,10 +1304,10 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
          notice_error);
 
     if (!PumpConsoleEvents()) {
-        return false;
+        return TickResult::Stopped;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
-    return true;
+    return TickResult::Continue;
 }
 
 } // namespace
@@ -1445,26 +1444,17 @@ bool ConsoleSession() {
         }
         session.RefreshLive(/*force=*/true);
 
-        Attach::AttachStep step = Attach::AttachStep::KeepPresenting;
         while (SessionRunning()) {
-            if (!TickLauncher(io, fonts, session, "", "", false)) {
+            const auto result = TickLauncher(io, fonts, session, "", "", false);
+            if (result == TickResult::Stopped || !SessionRunning()) {
                 break;
             }
-            // A launch requested by the Home page. The scene is attached here,
-            // not after this loop, for two reasons: the pipelines take about a
-            // minute on a Series S and this thread is the one that presents, so
-            // the work goes to a worker and this loop keeps presenting the
-            // shader-preparation page while it runs; and the ImGui context the
-            // banner needs lives here and is gone once the block is left.
-            if (session.nav.screen != Launcher::Screen::Home || !session.game.has_value() ||
-                session.nav.home_focus != 0) {
+            if (result != TickResult::LaunchRequested) {
                 continue;
             }
-            // TickLauncher returns false either on a launch or on a stopped
-            // session. Distinguish them by asking the session, not by a flag.
-            if (!SessionRunning()) {
-                break;
-            }
+            // Home and Safe Mode both get here only after an explicit A edge
+            // on the validated dump's launch row.
+            const auto return_screen = session.nav.screen;
             Blackbox::Milestone("launch requested; attaching the D3D12 scene before boot");
             if (!GameCheck::HoldUserFolder()) {
                 session.model.game.status = "Another instance holds the user folder.";
@@ -1477,6 +1467,7 @@ bool ConsoleSession() {
                 Blackbox::Milestone("scene storage attachment failed before guest startup");
                 continue;
             }
+            auto step = Attach::AttachStep::KeepPresenting;
             session.nav.screen = Launcher::Screen::ShaderPrep;
             bool reported = false;
             while (SessionRunning()) {
@@ -1504,6 +1495,9 @@ bool ConsoleSession() {
                     std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
             }
             Blackbox::Milestone("shader-preparation page exited");
+            if (!SessionRunning()) {
+                break;
+            }
             if (step != Attach::AttachStep::Finish || !Renderer::FinishSceneAttachment()) {
                 session.model.game.status = "The D3D12 scene could not be initialized.";
                 Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
@@ -1515,7 +1509,7 @@ bool ConsoleSession() {
                          "the launcher.",
                      /*notice_error=*/true);
                 PumpConsoleEvents();
-                session.nav.screen = Launcher::Screen::Home;
+                session.nav.screen = return_screen;
                 continue;
             }
             Blackbox::Milestone("D3D12 scene initialized while the launcher stayed live");
@@ -1531,12 +1525,6 @@ bool ConsoleSession() {
 
     Gr2Port::ImGuiRelay::ResetSnapshots();
     if (launch && SessionRunning()) {
-        // The scene was attached inside the launch path, while the launcher was
-        // still presenting; this only confirms it.
-        if (!Renderer::FinishSceneAttachment()) {
-            Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
-            return false;
-        }
         Blackbox::Milestone(
             "handing dump to Core::Emulator::Run (scene ready, banner loop exited)");
         Session::ArmBootGuard("game_boot");

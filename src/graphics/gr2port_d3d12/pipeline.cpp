@@ -408,10 +408,7 @@ bool CreateGraphicsPipeline(ID3D12Device8* device, const RootSignature& root,
 
     state.DepthStencilState = DepthStencilFor(desc);
 
-    // No vertex input: every vertex shader pulls its attributes out of the arena
-    // through SV_VertexID, which is the D3D12 equivalent of upstream's
-    // buffer_reference pulling and needs no input layout at all.
-    state.InputLayout = {nullptr, 0};
+    state.InputLayout = {desc.vertex_layout.data(), static_cast<UINT>(desc.vertex_layout.size())};
     state.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
     state.PrimitiveTopologyType = desc.hs.empty() ? desc.topology : D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     state.NumRenderTargets = static_cast<UINT>(desc.color_formats.size());

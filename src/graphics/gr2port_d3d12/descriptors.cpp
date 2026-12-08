@@ -89,6 +89,14 @@ bool BindlessHeap::Create(Device& device) {
     device_->CreateSampler(&null_sampler,
                            AdvanceCpu(sampler_cpu_base_, sampler_increment_, NullSlot));
 
+    // Scene shaders use slot 1 for SampleTex (linear repeat). Its lifetime
+    // belongs to the scene heap, not the ImGui renderer's private sampler.
+    auto linear_repeat = null_sampler;
+    linear_repeat.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    linear_repeat.AddressU = linear_repeat.AddressV = linear_repeat.AddressW =
+        D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    WriteSampler({1, true}, linear_repeat);
+
     LOG_INFO(Graphics, "D3D12: bindless heaps ready ({} SRV/UAV slots, {} sampler slots)",
              SrvCapacity, SamplerCapacity);
     return true;
@@ -100,7 +108,7 @@ void BindlessHeap::Destroy() {
     device_ = nullptr;
     recycled_srv_.clear();
     srv_used_ = NullSlot + 1;
-    // Fixed renderer samplers: ImGui 1, present 3, game UI 16..19.
+    // Fixed renderer samplers: scene linear repeat 1, present 3, game UI 16..19.
     sampler_used_ = 20;
 }
 

@@ -434,6 +434,12 @@ CommandList CommandRing::BeginFrame() {
         }
     }
 
+    // A bounded wait can return on timeout or device removal. Do not recycle
+    // the allocator, upload buffers or descriptors unless the fence retired.
+    if (frame.fence_value && (!device_->timeline_fence ||
+        !Gr2Port::Uwp::Guard::FenceRetired(device_->timeline_fence->GetCompletedValue(), frame.fence_value))) {
+        return {};
+    }
     // Now the slot is free: reset the allocator, and therefore the list.
     if (FAILED(frame.allocator->Reset())) {
         BlackboxRecordDeviceRemoved(device_->device.Get());

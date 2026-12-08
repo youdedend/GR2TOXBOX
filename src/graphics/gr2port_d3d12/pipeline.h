@@ -115,7 +115,7 @@ bool CreateRootSignature(Device& device, RootSignature& out);
 /// D3D12's. The D3D12 backend needs far less of it than the Vulkan one: there is
 /// no render pass object, no dynamic state (every field below is baked into the
 /// PSO), and no vertex input layout, because every shader pulls its vertices out
-/// of the arena.
+/// of the arena (the ImGui overlay is the exception).
 struct GraphicsPipelineDesc {
     /// The compiled DXIL container for each stage. Empty when the stage is
     /// absent; `cs` must be the only non-empty one for a compute pipeline.
@@ -125,6 +125,7 @@ struct GraphicsPipelineDesc {
     std::span<const u8> hs;
     std::span<const u8> ds;
     std::span<const u8> cs;
+    std::span<const D3D12_INPUT_ELEMENT_DESC> vertex_layout;
 
     /// The entry point in each stage's DXIL. dxc was invoked with -E main and no
     /// renaming, so this is "main" unless a shader says otherwise.
@@ -192,6 +193,7 @@ struct Pipeline {
     std::span<const u8> hs;
     std::span<const u8> ds;
     std::span<const u8> cs;
+    std::span<const D3D12_INPUT_ELEMENT_DESC> vertex_layout;
     u64 hash = 0;
     u32 patch_control_points = 0;
     D3D_PRIMITIVE_TOPOLOGY ia_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;

@@ -180,7 +180,7 @@ enum D3D12_DESCRIPTOR_RANGE_TYPE {
     D3D12_DESCRIPTOR_RANGE_TYPE_CBV = 2,
     D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER = 3
 };
-enum D3D12_SHADER_VISIBILITY { D3D12_SHADER_VISIBILITY_ALL = 0 };
+enum D3D12_SHADER_VISIBILITY { D3D12_SHADER_VISIBILITY_ALL = 0, D3D12_SHADER_VISIBILITY_VERTEX = 1, D3D12_SHADER_VISIBILITY_PIXEL = 5 };
 enum D3D12_ROOT_SIGNATURE_FLAGS { D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT = 1 };
 enum D3D_ROOT_SIGNATURE_VERSION { D3D_ROOT_SIGNATURE_VERSION_1 = 1 };
 enum D3D12_TEXTURE_COPY_TYPE { D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT=1, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX = 0 };
@@ -286,6 +286,13 @@ struct D3D12_DEPTH_STENCIL_DESC {
     unsigned char StencilReadMask, StencilWriteMask;
     D3D12_DEPTH_STENCILOP_DESC FrontFace, BackFace;
 };
+enum D3D12_INPUT_CLASSIFICATION { D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA = 0 };
+struct D3D12_INPUT_ELEMENT_DESC {
+    const char* SemanticName; UINT SemanticIndex; DXGI_FORMAT Format;
+    UINT InputSlot, AlignedByteOffset; D3D12_INPUT_CLASSIFICATION InputSlotClass;
+    UINT InstanceDataStepRate;
+};
+struct D3D12_VERTEX_BUFFER_VIEW { UINT64 BufferLocation; UINT SizeInBytes, StrideInBytes; };
 struct D3D12_INPUT_LAYOUT_DESC { const void* pInputElementDescs; UINT NumElements; };
 struct D3D12_INDEX_BUFFER_VIEW { unsigned long long BufferLocation; UINT SizeInBytes; DXGI_FORMAT Format; };
 struct D3D12_STREAM_OUTPUT_DESC { const void* pSODeclaration; UINT NumEntries; const UINT* pBufferStrides; UINT NumStrides; UINT RasterizedStream; };
@@ -356,11 +363,20 @@ struct D3D12_ROOT_PARAMETER {
     D3D12_ROOT_CONSTANTS Constants;
     D3D12_SHADER_VISIBILITY ShaderVisibility;
 };
+enum D3D12_STATIC_BORDER_COLOR { D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK = 0 };
+struct D3D12_STATIC_SAMPLER_DESC {
+    D3D12_FILTER Filter;
+    D3D12_TEXTURE_ADDRESS_MODE AddressU, AddressV, AddressW;
+    float MipLODBias; UINT MaxAnisotropy; D3D12_COMPARISON_FUNC ComparisonFunc;
+    D3D12_STATIC_BORDER_COLOR BorderColor;
+    float MinLOD, MaxLOD; UINT ShaderRegister, RegisterSpace;
+    D3D12_SHADER_VISIBILITY ShaderVisibility;
+};
 struct D3D12_ROOT_SIGNATURE_DESC {
     UINT NumParameters;
     const D3D12_ROOT_PARAMETER* pParameters;
     UINT NumStaticSamplers;
-    const void* pStaticSamplers;
+    const D3D12_STATIC_SAMPLER_DESC* pStaticSamplers;
     D3D12_ROOT_SIGNATURE_FLAGS Flags;
 };
 struct D3D12_TEXTURE_COPY_LOCATION { ID3D12Resource* pResource; D3D12_TEXTURE_COPY_TYPE Type;D3D12_PLACED_SUBRESOURCE_FOOTPRINT PlacedFootprint; UINT SubresourceIndex; };
@@ -394,6 +410,7 @@ struct ID3D12GraphicsCommandList7 : ID3D12GraphicsCommandList {
     virtual void RSSetViewports(UINT, const D3D12_VIEWPORT*) = 0;
     virtual void RSSetScissorRects(UINT, const D3D12_RECT*) = 0;
     virtual void IASetPrimitiveTopology(UINT) = 0;
+    virtual void IASetVertexBuffers(UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*) = 0;
     virtual void IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW*) = 0;
     virtual void DrawInstanced(UINT, UINT, UINT, UINT) = 0;
     virtual void DrawIndexedInstanced(UINT, UINT, UINT, INT, UINT) = 0;

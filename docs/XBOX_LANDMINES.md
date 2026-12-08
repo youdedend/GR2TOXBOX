@@ -107,7 +107,7 @@
 ## Project-verified landmines (GR2TOXBOX)
 
 These came from this port's own Series S boots rather than from another team's
-project, so they are recorded here and not upstream. They are numbered `P1`-`P5`
+project, so they are recorded here and not upstream. They are numbered `P1`-`P6`
 so they cannot be confused with the playbook's #16-55 above; the commit after each
 one is where the fix landed.
 
@@ -150,6 +150,17 @@ pumping events. The launcher also runs before the gameplay texture worker starts
 read packaged icons through FromApp from the absolute `InstalledLocation`, decode
 synchronously, and register their pixels before capture. CI checks the exact icon
 paths inside the signed MSIX; the host snapshot test draws Notice → Home/Safe Mode.
+
+P6. **Launcher launch intent is not a stop; isolate the overlay draw contract (`d71c90a` boot):**
+The launcher returned the same `false` for A on Launch and for a stopped session,
+so the outer loop exited to Dev Home before scene attachment. Home and Safe Mode
+now return an explicit launch intent to the attachment loop. On the same boot,
+font-atlas fragments appeared in the artwork and controls, with stretched triangles.
+The overlay now resolves `ImDrawCmd` texture IDs into immutable pixels, binds one
+SRV directly per draw, and uses an input-assembler vertex layout instead of scene
+arena pulling. Its VB/IB slot is the command ring's actual fence-checked slot, not
+an independent frame counter. Host tests cover launch intent, mixed atlas/art/icon
+commands and multiple draw-list offsets; Series S pixel output still needs a retest.
 
 ## How these rules are enforced here
 
