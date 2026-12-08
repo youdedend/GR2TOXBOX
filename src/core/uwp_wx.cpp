@@ -184,9 +184,23 @@ bool ProtectHost(const AlignedRange& range, bool executable) noexcept {
     }
 #ifdef _WIN32
     DWORD old_protect{};
-    if (!WinCompat::VirtualProtectCompat(range.begin, range.size,
-                                         executable ? PAGE_EXECUTE_READ : PAGE_READWRITE,
-                                         &old_protect)) {
+    const DWORD desired = executable ? PAGE_EXECUTE_READ : PAGE_READWRITE;
+    if (!WinCompat::VirtualProtectCompat(range.begin, range.size, desired, &old_protect)) {
+#if defined(GR2_XBOX_UWP)
+        if (!executable) {
+            // A demand-committed guest range can still be MEM_RESERVE when
+            // W^X unsealing runs; commit it RW in place instead of failing with
+            // ERROR_INVALID_ADDRESS.
+            MEMORY_BASIC_INFORMATION info{};
+            if (WinCompat::VirtualQueryCompat(GetCurrentProcess(), range.begin, &info,
+                                              sizeof(info)) != 0 &&
+                info.State == MEM_RESERVE &&
+                WinCompat::VirtualAllocCompat(range.begin, range.size, MEM_COMMIT,
+                                              PAGE_READWRITE) != nullptr) {
+                return true;
+            }
+        }
+#endif
         LOG_CRITICAL(Core, "W^X: failed to make {} {}: {}", fmt::ptr(range.begin),
                      executable ? "executable" : "writable", Common::GetLastErrorMsg());
         return false;

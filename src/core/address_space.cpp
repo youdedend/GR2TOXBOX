@@ -730,11 +730,15 @@ struct AddressSpace::Impl {
 #if defined(GR2_XBOX_UWP)
         (void)protections;
         // Demand-commit large (> 4 MiB) anonymous non-executable guest mappings
-        // via VEH so upfront multi-GiB PS4 direct/flexible reservations only
-        // charge Xbox's 5,120 MiB commit pool for pages the game actually touches.
+        // in USER_AREA (>= USER_MIN) via VEH so upfront multi-GiB PS4 direct/
+        // flexible reservations only charge Xbox's 5,120 MiB commit pool for
+        // pages the game actually touches. Low SYSTEM_MANAGED ELF/PRX module
+        // segments (< USER_MIN) stay eagerly committed for linker relocations
+        // and W^X patching.
         const bool can_demand_commit =
             veh_handle != nullptr && fd == -1 && !region->exec_capable &&
             prot != PAGE_EXECUTE && prot != PAGE_EXECUTE_READ &&
+            virtual_addr >= USER_MIN &&
             size > Core::Xbox::DemandCommitEagerThreshold;
         if (can_demand_commit) {
             LockDemandCommit();
