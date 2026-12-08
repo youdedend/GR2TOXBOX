@@ -508,6 +508,44 @@ void BudgetEnforcesHardCeilingAndEviction() {
     allocator.Destroy();
 }
 
+void ProcessPressureReclaimsOnlyRetiredStaging() {
+    Fixture f;
+    Gr2Port::D3D12::Allocator allocator;
+    CHECK(allocator.Create(f.device));
+    const auto staging = [&] {
+        return allocator.CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD,
+                                      D3D12_RESOURCE_FLAG_NONE,
+                                      D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, true);
+    };
+    auto retired = staging();
+    auto pending = staging();
+    auto pinned = allocator.CreateBuffer(4096, D3D12_HEAP_TYPE_UPLOAD,
+                                         D3D12_RESOURCE_FLAG_NONE,
+                                         D3D12_RESOURCE_STATE_GENERIC_READ);
+    const auto bytes = retired.Bytes();
+    const auto* identity = retired.Get();
+    allocator.BeginFrame(3);
+    allocator.ReturnStaging(retired, 3);
+    CHECK(!retired);
+    retired = staging();
+    CHECK(retired.Get() == identity);
+    allocator.ReturnStaging(retired, 3);
+    allocator.ReturnStaging(pinned, 3);
+    allocator.ReturnStaging(pending, 4);
+    CHECK(pending && pinned);
+    allocator.BeginFrame(UINT64_MAX, true);
+    CHECK(allocator.GetStats().evicted_bytes == bytes);
+    CHECK(g_live_resources == 2);
+    allocator.ReturnStaging(pending, 4);
+    CHECK(pending != nullptr); // removed-device sentinel is not GPU completion
+    allocator.BeginFrame(4, true);
+    allocator.ReturnStaging(pending, 4);
+    CHECK(!pending); // pressure bypasses the cache after real completion
+    CHECK(allocator.CommittedBytes() == pinned.Bytes());
+    pinned.Reset();
+    allocator.Destroy();
+}
+
 void DeviceLostOnCreateResourceRecordsBlackbox() {
     Fixture f;
     Gr2Port::D3D12::Allocator allocator;
@@ -571,6 +609,7 @@ int main() {
     CreateFailsCleanlyWhenBothAttemptsFail();
     CreatedBufferStaysAliveAndReleasesResourceBeforeAllocation();
     BudgetEnforcesHardCeilingAndEviction();
+    ProcessPressureReclaimsOnlyRetiredStaging();
     DeviceLostOnCreateResourceRecordsBlackbox();
     CHECK(g_live_resources == 0);
     std::printf("D3D12 allocator self-test: %d checks, %d failure(s)\n", g_checks, g_failures);

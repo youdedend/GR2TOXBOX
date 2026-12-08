@@ -122,6 +122,27 @@ int main() {
         EXPECT(latch.Pressed(kA, true), "and did not disturb the real latches");
     }
 
+    {
+        using Gr2Port::Uwp::Input::TabCooldown;
+        using namespace std::chrono_literals;
+        TabCooldown tabs;
+        Latch latch;
+        const auto now = TabCooldown::Clock::time_point{};
+        const auto sample = [&](bool left, bool right, auto time) {
+            latch.Begin();
+            const bool lb = latch.Pressed(9, left);
+            const bool rb = latch.Pressed(10, right);
+            return tabs.Step(lb, rb, time);
+        };
+        EXPECT(sample(false, true, now) == 1, "RB advances one tab");
+        EXPECT(sample(true, false, now + 149ms) == 0, "shared cooldown rejects LB");
+        EXPECT(sample(true, false, now + 150ms) == 0, "rejected edges are not replayed");
+        EXPECT(sample(false, false, now + 151ms) == 0, "release is not a step");
+        EXPECT(sample(true, false, now + 152ms) == -1, "fresh LB moves one tab back");
+        EXPECT(sample(false, false, now + 153ms) == 0, "release both shoulders");
+        EXPECT(sample(true, true, now + 302ms) == 1, "simultaneous edges move only one tab");
+    }
+
     std::printf("input latch: edge, per-frame consume, resync and clear tests passed\n");
     return 0;
 }

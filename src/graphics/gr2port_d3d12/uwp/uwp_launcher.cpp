@@ -652,7 +652,7 @@ Gr2Port::Uwp::Input::Latch g_pad_latch;
 
 /// Reads the pad and turns it into this frame's edges. Called exactly once per
 /// frame, and every screen uses the value it returns.
-PadInput ReadPad(bool& previous_view, bool& previous_a) {
+PadInput ReadPad() {
     const auto pad = Gr2Sdl::Pad::Read();
     PadInput in;
     in.connected = pad.connected;
@@ -693,8 +693,6 @@ PadInput ReadPad(bool& previous_view, bool& previous_a) {
     in.rb_pressed = edge(Gr2Sdl::Pad::Button::RightShoulder);
     in.view_pressed = edge(Gr2Sdl::Pad::Button::Back);
     in.menu_pressed = edge(Gr2Sdl::Pad::Button::Start);
-    previous_view = in.view;
-    previous_a = in.a;
     return in;
 }
 
@@ -731,6 +729,7 @@ struct SessionState {
 
     Launcher::LauncherSettings settings{};
     Navigator nav{};
+    Gr2Port::Uwp::Input::TabCooldown tab_cooldown;
     UiModel model{};
 
     /// The decoded key art. Lives for the session, because decoding a 1 MiB PNG
@@ -1020,9 +1019,7 @@ void ApplyOptionStep(SessionState& session, const OptionRow& row, int delta) {
 bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
                   const std::string& notice_headline, const std::string& notice_body,
                   bool notice_error) {
-    static bool previous_view = false;
-    static bool previous_a = false;
-    PadInput in = ReadPad(previous_view, previous_a);
+    PadInput in = ReadPad();
     if (!in.connected && !session.pad_disconnected_reported) {
         session.pad_disconnected_reported = true;
         Blackbox::Milestone("no Xbox controller is connected; launcher button input is unavailable");
@@ -1173,12 +1170,12 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
     case Launcher::Screen::Options: {
         OptionPage& page = session.model.options[static_cast<std::size_t>(session.nav.tab)];
         const int count = static_cast<int>(page.rows.size());
-        if (in.rb_pressed) {
-            session.nav.tab = StepTab(session.nav.tab, 1);
+        const int step = session.tab_cooldown.Step(in.lb_pressed, in.rb_pressed,
+                                                   std::chrono::steady_clock::now());
+        if (step) {
+            session.nav.tab = StepTab(session.nav.tab, step);
             session.nav.option_focus = 0;
-        } else if (in.lb_pressed) {
-            session.nav.tab = StepTab(session.nav.tab, -1);
-            session.nav.option_focus = 0;
+            in.Consume();
         } else if (in.up_pressed) {
             session.nav.option_focus = WrapFocus(session.nav.option_focus, -1, count);
         } else if (in.down_pressed) {
@@ -1221,13 +1218,13 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
         break;
     }
     case Launcher::Screen::Debug: {
-        if (in.rb_pressed) {
+        const int step = session.tab_cooldown.Step(in.lb_pressed, in.rb_pressed,
+                                                   std::chrono::steady_clock::now());
+        if (step) {
+            constexpr int panes = static_cast<int>(Launcher::DebugPane::Count);
             session.nav.pane = static_cast<DebugPane>(
-                (static_cast<int>(session.nav.pane) + 1) % static_cast<int>(Launcher::DebugPane::Count));
-        } else if (in.lb_pressed) {
-            session.nav.pane = static_cast<DebugPane>(
-                (static_cast<int>(session.nav.pane) + static_cast<int>(Launcher::DebugPane::Count) - 1) %
-                static_cast<int>(Launcher::DebugPane::Count));
+                (static_cast<int>(session.nav.pane) + step + panes) % panes);
+            in.Consume();
         } else if (in.down_pressed) {
             session.model.log_scroll += 3;
         } else if (in.up_pressed) {
@@ -1324,6 +1321,7 @@ bool ConsoleSession() {
 
         SessionState session;
         session.nav.screen = Launcher::Screen::Notice;
+        session.model.starting = true;
         session.model.game.status =
             "Presenting the first frame before probing USB storage and user settings.";
         session.model.live.debug.tier = "Xbox Series S";
@@ -1331,6 +1329,7 @@ bool ConsoleSession() {
         Draw(io, session.model, session.nav, fonts, session.art, "STARTING",
              "Presenting the first frame before probing USB storage and user settings.",
              /*notice_error=*/false);
+        session.model.starting = false;
         if (!PumpConsoleEvents()) {
             return true;
         }

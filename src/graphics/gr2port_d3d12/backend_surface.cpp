@@ -42,6 +42,7 @@
 
 #if defined(GR2_XBOX_UWP)
 #include "uwp/sdl3_shim/pad_state.h"
+#include "uwp/xbox_session.h"
 #endif
 
 namespace Gr2Port {
@@ -462,7 +463,11 @@ bool Tick() {
     bool ui_ok=true;
     if(s.attached) {
         s.residency.completed=completed;
+#if defined(GR2_XBOX_UWP)
+        s.allocator.BeginFrame(completed, Uwp::Session::UnderMemoryPressure());
+#else
         s.allocator.BeginFrame(completed);
+#endif
         Meshes::Update(list,submission,completed);
         Gr2Port::Textures::Update(list,submission,completed);
         // Retire before taking: the producer may need these slots immediately.

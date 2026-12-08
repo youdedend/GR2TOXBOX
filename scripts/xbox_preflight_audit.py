@@ -2,7 +2,7 @@
 """
 xbox_preflight_audit.py — Automated Xbox Series X|S Dev Mode (UWP) Pre-Flight Guardrail Checker.
 Zero external dependencies (Python 3.8+ stdlib only).
-Enforces Gates A, B, C and the 15 Verified Live Xbox Hardware Landmines before code ever reaches Xbox.
+Enforces Gates A, B, C and the 55 Verified Live Xbox Hardware Landmines before code ever reaches Xbox.
 Source: https://github.com/youdedend/xbox-uwp-playbook
 """
 
@@ -23,6 +23,21 @@ FORBIDDEN_CODE_PATTERNS = [
     (re.compile(r"\bCreatePipelineLibrary\s*\("), "Rule 4 (SraKmd_arden): ID3D12Device1::CreatePipelineLibrary() removes the device on Xbox."),
     (re.compile(r"\bUpdateTileMappings\s*\("), "Rule 4 (umd12ddi_arden): UpdateTileMappings on D3D12 buffers asserts on Xbox driver; use 32 MiB committed slabs."),
     (re.compile(r"\bCreateReservedResource\s*\("), "Rule 4 (umd12ddi_arden): CreateReservedResource asserts on Xbox buffers; use committed slabs."),
+]
+
+WARN_CODE_PATTERNS = [
+    (
+        re.compile(r"\b(?:DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING|DXGI_PRESENT_ALLOW_TEARING)\b"),
+        "Landmine #18 (DXGI): ALLOW_TEARING on Xbox UWP CoreWindow swapchains can trigger 0x887A0007 (DXGI_ERROR_DEVICE_RESET); use Present(0, 0) without ALLOW_TEARING on Xbox (suppress with // xbox-audit-ignore if desktop-only).",
+    ),
+    (
+        re.compile(r"\b(?:FolderPicker|FileOpenPicker)\b"),
+        "Landmine #16 (Storage): UWP FolderPicker/FileOpenPicker hangs or silently fails on Xbox Dev Mode; use a built-in FindFirstFileExFromAppW USB storage browser.",
+    ),
+    (
+        re.compile(r"\bMessageDialog\b"),
+        "AAA UI: Windows::UI::Popups::MessageDialog renders an unstyled system modal on Xbox; replace with in-engine 10-foot UI.",
+    ),
 ]
 
 HLSL_FMA_RE = re.compile(r"\bfma\s*\(")
@@ -51,8 +66,9 @@ def strip_line_comment(line: str) -> str:
     return line[:idx] if idx != -1 else line
 
 
-def audit_sources(root: Path) -> list[str]:
+def audit_sources(root: Path) -> tuple[list[str], list[str]]:
     errors: list[str] = []
+    warnings: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fname in filenames:
@@ -75,6 +91,10 @@ def audit_sources(root: Path) -> list[str]:
                     for pat, msg in FORBIDDEN_CODE_PATTERNS:
                         if pat.search(code):
                             errors.append(f"{rel}:{lineno}: {msg}")
+                if ext in SOURCE_EXTS and not rel.as_posix().startswith("tools/ci/uwp_stubs/"):
+                    for pat, msg in WARN_CODE_PATTERNS:
+                        if pat.search(code):
+                            warnings.append(f"{rel}:{lineno}: {msg}")
                 if ext in HLSL_EXTS and HLSL_FMA_RE.search(code):
                     errors.append(f"{rel}:{lineno}: Gate C (HLSL SM 6.4): dxc rejects fma(); use mad(a, b, c) or (a * b + c).")
                 if ext in SOURCE_EXTS:
@@ -82,7 +102,7 @@ def audit_sources(root: Path) -> list[str]:
                         errors.append(f"{rel}:{lineno}: Landmine #53: edge state in a function-local `static bool was[]` cannot be cleared on a screen transition; use Uwp::Input::Latch and consume the frame.")
                     if ZERO_RESIZE_TARGET_RE.search(code):
                         errors.append(f"{rel}:{lineno}: Landmine #50: ResizeTarget(0, 0) collapses the viewport on Xbox; guard x/y before resizing.")
-    return errors
+    return errors, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +328,8 @@ def audit_dumpbin(dumpbin_path: Path) -> list[str]:
     text = dumpbin_path.read_text(encoding="utf-8", errors="ignore")
     if re.search(r"\bVCRUNTIME140\.dll\b", text, re.IGNORECASE) and not re.search(r"\bVCRUNTIME140_APP\.dll\b", text, re.IGNORECASE):
         errors.append(f"{dumpbin_path}: Gate A: Imports desktop VCRUNTIME140.dll instead of VCRUNTIME140_APP.dll (/MD UWP CRT mismatch).")
+    if re.search(r"\bMSVCP140\.dll\b", text, re.IGNORECASE) and not re.search(r"\bMSVCP140_APP\.dll\b", text, re.IGNORECASE):
+        errors.append(f"{dumpbin_path}: Gate A: Imports desktop MSVCP140.dll instead of MSVCP140_APP.dll (/MD UWP CRT mismatch).")
     for bad_sym in ("LoadLibraryA", "LoadLibraryW", "ShowWindow", "GetBestRoute"):
         if re.search(rf"\b{bad_sym}\b", text):
             errors.append(f"{dumpbin_path}: Gate C: Disallowed desktop Win32 import '{bad_sym}' detected.")
@@ -325,6 +347,9 @@ def compute_scorecard(root: Path) -> None:
         ("Gate C", "Committed Dev Mode .pfx or secret signing + github.run_number", re.compile(r"github\.run_number|dev-signing\.pfx|XBOX_CERT_PFX_BASE64")),
         ("AAA", "Radial deadzone & Impulse Triggers", re.compile(r"ApplyRadialDeadZone|DEAD_ZONE_CIRCULAR|LeftTrigger")),
         ("AAA", "UWP PLM Suspending deferral (5s deadline)", re.compile(r"GetDeferral|Suspending")),
+        ("AAA", "Disable 150% UWP layout scaling (TrySetDisableLayoutScaling)", re.compile(r"TrySetDisableLayoutScaling")),
+        ("AAA", "Built-in USB folder browser (FindFirstFileExFromAppW)", re.compile(r"FindFirstFileExFromAppW")),
+        ("AAA", "High-DPI scale-200 Xbox dashboard assets", re.compile(r"scale-200", re.IGNORECASE)),
         ("AAA", "Series S/X hardware detection (GetGamingDeviceModelInformation)", re.compile(r"GetGamingDeviceModelInformation")),
         ("AAA", "Crash-loop Safe Mode (boot_guard.flag)", re.compile(r"boot_guard\.flag|BootGuard")),
         ("AAA", "Atomic save writer (MoveFileExW / .bak / Crc32)", re.compile(r"WriteFileAtomicUwp|MOVEFILE_REPLACE_EXISTING")),
@@ -350,6 +375,7 @@ def compute_scorecard(root: Path) -> None:
         return -1
 
     landmines_row = index_of("XBOX_LANDMINES.md present")
+    scale_row = index_of("High-DPI scale-200")
     design_row = index_of("Game-adaptive UI")
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
@@ -357,6 +383,8 @@ def compute_scorecard(root: Path) -> None:
             fpath = Path(dirpath) / fname
             if fname == "XBOX_LANDMINES.md" and landmines_row >= 0:
                 found[landmines_row] = True
+            if "scale-200" in fname.lower() and scale_row >= 0:
+                found[scale_row] = True
             if fname == "DESIGN.md" and design_row >= 0:
                 found[design_row] = True
             if fpath.suffix.lower() not in SOURCE_EXTS and fpath.suffix.lower() not in {".yml", ".yaml", ".ps1", ".md"}:
@@ -383,12 +411,15 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, help="Path to Package.appxmanifest / AppxManifest.xml to validate")
     parser.add_argument("--dumpbin", type=Path, help="Path to dumpbin /DEPENDENTS /IMPORTS output file")
     parser.add_argument("--scorecard", action="store_true", help="Print 0-100%% Xbox Port Readiness Scorecard for root")
+    parser.add_argument("--strict", action="store_true", help="Treat source advisories as errors")
     args = parser.parse_args()
 
     scan_root = args.root or args.root_pos
     all_errors: list[str] = []
+    all_warnings: list[str] = []
     if scan_root:
-        all_errors.extend(audit_sources(scan_root))
+        source_errors, all_warnings = audit_sources(scan_root)
+        all_errors.extend(source_errors)
         all_errors.extend(audit_console_guards(scan_root))
     if args.manifest:
         all_errors.extend(audit_manifest(args.manifest))
@@ -397,6 +428,13 @@ def main() -> int:
 
     if args.scorecard and scan_root:
         compute_scorecard(scan_root)
+
+    if all_warnings:
+        print(f"XBOX PRE-FLIGHT WARNINGS ({len(all_warnings)} advisory item(s)):", file=sys.stderr)
+        for warn in all_warnings:
+            print(f"  ! {warn}", file=sys.stderr)
+        if args.strict:
+            all_errors.extend(all_warnings)
 
     if all_errors:
         print(f"XBOX PRE-FLIGHT AUDIT FAILED ({len(all_errors)} issue(s)):", file=sys.stderr)

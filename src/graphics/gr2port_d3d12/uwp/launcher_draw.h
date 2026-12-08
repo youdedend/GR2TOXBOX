@@ -1259,7 +1259,7 @@ inline void DrawDebug(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* b
         } else if (line.find("WARN") != std::string::npos) {
             colour = t.accent;
         }
-        ImGui::PushFont(body, 18.0f);
+        ImGui::PushFont(body, 21.0f);
         d->AddText(ImVec2(l_min.x + 26.0f, ly), Col(colour), line.c_str());
         ImGui::PopFont();
     }
@@ -1474,11 +1474,12 @@ inline void DrawNotice(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* 
     ImGui::SetCursorScreenPos(ImVec2(c_min.x + 34.0f, foot_y + 22.0f));
     ImGui::TextUnformatted(is_error
                                ? "The log above records which step failed. Nothing was written to your dump."
-                               : "Saving and shutting down. Do not close the console.");
+                               : model.starting ? "Please wait while the launcher starts."
+                                                : "Please wait.");
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    EndPage(hint, HintsFor(Screen::Notice), model);
+    EndPage(hint, model.starting ? HintSet{} : HintsFor(Screen::Notice), model);
 }
 
 // ---------------------------------------------------------------------------

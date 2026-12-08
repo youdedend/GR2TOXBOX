@@ -35,6 +35,9 @@ void DisarmBootGuard();
 /// 15 seconds.
 void TickHealthyFrame();
 
+// Latest process-wide pressure sample for render-thread cache reclamation.
+bool UnderMemoryPressure();
+
 /// The app model's Suspending handler, on its own thread: zeroes the rumble,
 /// stops the audio engine and pauses the guest so its clock does not jump when
 /// the process is frozen. The caller completes the deferral afterwards.

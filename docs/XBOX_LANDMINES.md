@@ -2,7 +2,7 @@
 
 > **MANDATORY FOR ALL CONTRIBUTORS & AI AGENTS:** Read this entire checklist before writing or shipping any Xbox UWP code. Every rule below was verified on real **Xbox Series S / Series X Developer Mode** hardware.
 >
-> Synced from [`youdedend/xbox-uwp-playbook`](https://github.com/youdedend/xbox-uwp-playbook) at commit `87802ee` (recorded in `.xbox_playbook_sha`). The project-specific landmines at the end are this port's own and are not upstream.
+> Synced from [`youdedend/xbox-uwp-playbook`](https://github.com/youdedend/xbox-uwp-playbook) at commit `0e2d27a` (recorded in `.xbox_playbook_sha`). The project-specific landmines at the end are this port's own and are not upstream.
 
 ---
 
@@ -160,7 +160,7 @@ worker joined, publish begin/done, and the call into the guest.
 | #53 rising-edge input + per-frame consume | `Uwp::Input::Latch`, `PadInput::Consume` | `src/tests/xbox_input_latch_test.cpp` |
 | Safe Mode auto-unlatch | `Uwp::Guard::kSafeModeHealthyWindowMs` (30 s) | `Uwp::Guard::SafeModeWindowElapsed` unit test |
 
-Three of the playbook's rules are *not* applicable to this port yet, and saying so is
+The following rules are either not applicable yet or only partially covered; saying so is
 cheaper than pretending otherwise:
 
 - **#31 (put large caches on USB, not in `LocalState`)**: the D3D12 backend keeps no
@@ -173,13 +173,14 @@ cheaper than pretending otherwise:
   resized with `ResizeBuffers` from the display plan, and `D3D12::ResizeSwapchain` already
   refuses a zero width or height. The audit fails any literal `ResizeTarget(0, 0)` so the
   rule stays true if that changes.
-- **#24/#32 *eviction*** — the pressure bands, `HeapCompact` and heap-growth refusal in
-  `Session::PollMemoryPressure` are live, but nothing registers an eviction callback:
-  `Allocator::CreateBuffer(..., bool evictable)` still drops the flag on the floor
-  (`(void)evictable`) and none of the renderer's resources can currently be rebuilt from
-  the game's own data, so `SetEvictionCallback` would have nothing to evict. Wiring it is
-  a renderer feature -- a registry of rebuildable resources plus the rebuild path -- not a
-  one-line guard, and pretending otherwise would put a callback in the hot allocation path
-  that always returns zero. The playbook's #31 has the same root cause (no on-disk cache
-  exists to relocate yet). The *policy* half of both rules is implemented and unit-tested;
-  the *reclaim* half is what is still missing.
+- **#24/#32 (live GPU reclaim)**: process Elevated/Critical pressure now reaches
+  the D3D12 render thread, in addition to the allocator's 80%/90% thresholds.
+  Texture uploads reuse a bounded cache (32 MiB / 32 buffers) of unmapped,
+  fence-retired staging buffers. These buffers use dedicated committed resources,
+  so dropping the cache releases backing allocations, not just space in a shared
+  D3D12MA block. Under pressure the allocator drains the cache and releases new
+  returns instead of retaining them. Inactive texture twins are also released
+  after the same fence previously required to overwrite their descriptors; these
+  are placed allocations, so the driver may retain a partially occupied block.
+  Active textures, arenas and in-flight uploads remain pinned. Hardware follow-up:
+  measure the process commit delta on Series S under sustained pressure.

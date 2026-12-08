@@ -74,6 +74,7 @@ bool Allocator::Create(Device& device) {
         return false;
     }
     d3d12ma_.Attach(created);
+    SetEvictionCallback([this](u64 needed) { return ReclaimStaging(needed); });
 
     LOG_INFO(Graphics,
              "D3D12: allocator ready, budget {} MiB (trim at {}% and {}%, hard stop at 100%)",
@@ -83,12 +84,18 @@ bool Allocator::Create(Device& device) {
 }
 
 void Allocator::Destroy() {
+    staging_.clear();
+    staging_bytes_ = 0;
+    frame_ = 0;
+    process_pressure_ = false;
+    SetEvictionCallback(nullptr);
     d3d12ma_.Reset();
     committed_.store(0, std::memory_order_relaxed);
     device_ = nullptr;
 }
 
 void ResourcePtr::Reset() noexcept {
+    staging_key_ = 0;
     if (resource_ != nullptr) {
         resource_.Reset();
     }
@@ -108,7 +115,7 @@ void ResourcePtr::Reset() noexcept {
 ResourcePtr Allocator::CreateResource(const D3D12_RESOURCE_DESC& desc,
                                       D3D12_HEAP_TYPE heap_type,
                                       D3D12_RESOURCE_STATES initial_state,
-                                      const D3D12_CLEAR_VALUE* clear) {
+                                      const D3D12_CLEAR_VALUE* clear, bool dedicated) {
     if (!d3d12ma_ || device_ == nullptr || device_->device == nullptr) {
         return nullptr;
     }
@@ -148,6 +155,11 @@ ResourcePtr Allocator::CreateResource(const D3D12_RESOURCE_DESC& desc,
     // Let D3D12MA pick the heap: on Xbox the UMA heap is what a Default
     // resource must land in.
     alloc_desc.HeapType = heap_type;
+    // Placed allocations can leave an empty pool block resident. Dedicated
+    // staging allocations give memory back when their last reference goes away.
+    if (dedicated) {
+        alloc_desc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
+    }
 
     D3D12MA::Allocation* allocation = nullptr;
     ID3D12Resource* raw = nullptr;
@@ -188,12 +200,21 @@ ResourcePtr Allocator::CreateBuffer(u64 size, D3D12_HEAP_TYPE heap_type,
                                                D3D12_RESOURCE_FLAGS flags,
                                                D3D12_RESOURCE_STATES initial_state,
                                                const wchar_t* name, bool evictable) {
-    // Evictability is a renderer-side property: an evictable buffer is one the
-    // renderer is willing to drop and rebuild, which the frame graph tracks. The
-    // allocator only needs to know the byte size, so it records nothing here --
-    // but the parameter stays in the signature because the alternative is every
-    // caller forgetting which of its buffers may be reclaimed.
-    (void)evictable;
+    const bool cacheable = evictable && heap_type == D3D12_HEAP_TYPE_UPLOAD &&
+                           flags == D3D12_RESOURCE_FLAG_NONE &&
+                           initial_state == D3D12_RESOURCE_STATE_GENERIC_READ;
+    if (cacheable && !UnderPressure()) {
+        const auto it = std::find_if(staging_.begin(), staging_.end(), [size](const auto& entry) {
+            return entry.staging_key_ == size;
+        });
+        if (it != staging_.end()) {
+            auto resource = std::move(*it);
+            staging_bytes_ -= resource.Bytes();
+            staging_.erase(it);
+            resource->SetName(name ? name : L"GR2 upload staging");
+            return resource;
+        }
+    }
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     desc.Alignment = 0;
@@ -207,29 +228,68 @@ ResourcePtr Allocator::CreateBuffer(u64 size, D3D12_HEAP_TYPE heap_type,
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     desc.Flags = flags;
 
-    auto resource = CreateResource(desc, heap_type, initial_state, nullptr);
+    auto resource = CreateResource(desc, heap_type, initial_state, nullptr, cacheable);
+    if (cacheable) {
+        resource.staging_key_ = size;
+    }
     if (resource && name != nullptr) {
         resource->SetName(name);
     }
     return resource;
 }
 
-void Allocator::BeginFrame(u64 completed_frame) {
-    frame_ = completed_frame;
+void Allocator::ReturnStaging(ResourcePtr& resource, u64 last_use_fence) {
+    if (!resource || !resource.staging_key_ || resource.committed_ != &committed_ ||
+        !last_use_fence || last_use_fence == UINT64_MAX || last_use_fence > frame_) {
+        return;
+    }
+    constexpr u64 max_cached_bytes = 32_MB;
+    constexpr size_t max_cached_buffers = 32;
+    if (UnderPressure() || resource.Bytes() > max_cached_bytes - staging_bytes_ ||
+        staging_.size() >= max_cached_buffers) {
+        resource.Reset();
+        return;
+    }
+    staging_bytes_ += resource.Bytes();
+    staging_.push_back(std::move(resource));
+}
+
+u64 Allocator::ReclaimStaging(u64 needed) {
+    u64 freed = 0;
+    while (!staging_.empty() && freed < needed) {
+        const u64 bytes = staging_.back().Bytes();
+        staging_.pop_back();
+        staging_bytes_ -= bytes;
+        freed += bytes;
+    }
+    return freed;
+}
+
+void Allocator::BeginFrame(u64 completed_frame, bool process_pressure) {
+    frame_ = completed_frame == UINT64_MAX ? 0 : completed_frame;
+    process_pressure_ = process_pressure;
+    if (process_pressure_ && eviction_) {
+        std::scoped_lock lock{mutex_};
+        if (const u64 freed = eviction_(UINT64_MAX)) {
+            evicted_bytes_ += freed;
+            ++evictions_;
+            LOG_INFO(Graphics, "D3D12: process pressure released {} KiB of cached staging", freed / 1_KB);
+        }
+        return;
+    }
     const double utilisation = Utilisation();
     if (utilisation >= AggressiveThreshold) {
         LOG_DEBUG(Graphics, "D3D12: heap at {}% of budget, trimming aggressively",
                   static_cast<int>(utilisation * 100));
-        TrimTo(0.70, completed_frame);
+        TrimTo(0.70);
     } else if (utilisation >= WarnThreshold) {
         LOG_DEBUG(Graphics, "D3D12: heap at {}% of budget, trimming",
                   static_cast<int>(utilisation * 100));
-        TrimTo(0.75, completed_frame);
+        TrimTo(0.75);
     }
 }
 
-bool Allocator::TrimTo(double target_utilisation, u64 completed_frame) {
-    (void)completed_frame;
+bool Allocator::TrimTo(double target_utilisation) {
     if (!eviction_ || budget_ == 0) {
         return false;
     }

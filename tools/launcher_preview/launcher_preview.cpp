@@ -487,8 +487,9 @@ bool RenderPage(const char* out_dir, const char* file, const UiModel& model_in, 
     // backdrop when there is no dump. The preview mirrors that with the file
     // tools/art/make_uwp_assets.py wrote, so the two show the same page.
     UiModel model = model_in;
-    ApplyPadGlyphs(model);
-    if (g_backdrop_id != nullptr && !model.key_art.Valid()) {
+    if (!model.starting)
+        ApplyPadGlyphs(model);
+    if (!model.starting && g_backdrop_id != nullptr && !model.key_art.Valid()) {
         model.key_art.id = g_backdrop_id;
         model.key_art.width = g_backdrop->w;
         model.key_art.height = g_backdrop->h;
@@ -590,10 +591,20 @@ int main(int argc, char** argv) {
     } else {
         std::printf("launcher_preview: %d Xbox button sprites loaded\n", g_pad_glyph_count);
     }
-    std::printf("launcher_preview: rendering 18 pages at 1920x1080\n");
+    std::printf("launcher_preview: rendering 19 pages at 1920x1080\n");
 
     UiModel model = MakeModel();
     bool ok = true;
+    {
+        UiModel boot;
+        boot.starting = true;
+        boot.live.debug.tier = "Xbox Series S";
+        boot.live.debug.adapter = "starting";
+        Navigator nav;
+        nav.screen = Screen::Notice;
+        ok &= RenderPage(out_dir, "00-frame-1.png", boot, nav, fonts, ctx, "STARTING",
+                         "Presenting the first frame before probing USB storage and user settings.");
+    }
 
     // Home, with and without a validated dump.
     {

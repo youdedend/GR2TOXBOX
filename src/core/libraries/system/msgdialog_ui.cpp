@@ -263,7 +263,7 @@ void MsgDialogUi::Draw() {
         SetNextWindowFocus();
     }
     KeepNavHighlight();
-    if (Begin("Message Dialog##MessageDialog", nullptr,
+    if (Begin("Message Dialog##MessageDialog", nullptr, // xbox-audit-ignore: ImGui window ID, not a WinRT popup
               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings)) {
         switch (state->GetMode()) {
         case MsgDialogMode::USER_MSG:

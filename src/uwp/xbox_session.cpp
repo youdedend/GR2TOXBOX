@@ -74,7 +74,7 @@ constexpr auto kResumeDelay = std::chrono::milliseconds(250);
 constexpr std::uint64_t kMemoryProbePeriodMs = 1000;
 
 /// The last band seen, so a transition is logged once instead of every frame.
-Guard::MemoryPressure g_last_pressure = Guard::MemoryPressure::None;
+std::atomic<Guard::MemoryPressure> g_last_pressure{Guard::MemoryPressure::None};
 
 /// Landmines #24/#31/#32: keep the process inside the 5,120 MiB Game-mode pool.
 ///
@@ -332,6 +332,10 @@ void NotifyResuming() {
     Gr2Sdl::Audio::Resume();
     Blackbox::Milestone(
         "app model resume: audio engine restarted; the guest stays paused until A");
+}
+
+bool UnderMemoryPressure() {
+    return Guard::ShouldEvictColdCaches(g_last_pressure.load(std::memory_order_relaxed));
 }
 
 void Update() {
