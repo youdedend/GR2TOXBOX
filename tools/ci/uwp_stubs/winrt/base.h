@@ -48,12 +48,20 @@ void* detach_abi(T&) noexcept {
     return nullptr;
 }
 
-namespace Windows::Foundation {
-struct IInspectable {};
-struct IActivationFactory : IInspectable {};
+// winrt::event_token, not winrt::Windows::Foundation::event_token: C++/WinRT
+// declares the token struct in the root `winrt` namespace (base.h), which is why
+// the Windows SDK rejected `winrt::Windows::Foundation::event_token` in
+// uwp_main.cpp -- this stub had it in the wrong namespace and the host check
+// therefore agreed with the mistake. Foundation keeps an alias because the
+// projection spells it in signatures.
 struct event_token {
     std::int64_t value{};
 };
+
+namespace Windows::Foundation {
+struct IInspectable {};
+struct IActivationFactory : IInspectable {};
+using event_token = ::winrt::event_token;
 // EventHandler<T> is delegate<void(IInspectable const&, T const&)>, the shape of
 // CoreApplication::Suspending and ::Resuming. The constructor checks the handler's
 // signature, so a handler taking the wrong argument types fails here rather than on

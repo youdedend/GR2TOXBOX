@@ -276,7 +276,11 @@ private:
     /// Every launcher screen draws its own "B goes back" affordance, and the game
     /// maps B itself; the shell's back request is never what the player meant, so
     /// it is always consumed. An unhandled one closes the whole app.
-    void OnBackRequested(const winrt::Windows::Foundation::IInspectable&,
+    // TypedEventHandler<SystemNavigationManager, BackRequestedEventArgs>: the
+    // sender parameter is the manager itself. Taking IInspectable there compiles
+    // against a loose stub and fails against the real projection, so the signature
+    // is spelled out.
+    void OnBackRequested(const winrt::Windows::UI::Core::SystemNavigationManager&,
                          const winrt::Windows::UI::Core::BackRequestedEventArgs& args) {
         try {
             args.Handled(true);
@@ -339,7 +343,9 @@ private:
     winrt::Windows::UI::Core::CoreWindow window_{nullptr};
     /// The `BackRequested` subscription, kept so `Uninitialize` can drop it: the
     /// navigation manager outlives the view and holds this handler.
-    winrt::Windows::Foundation::event_token back_revoked_{};
+    // Root namespace: C++/WinRT declares event_token in `winrt`, not in
+    // `winrt::Windows::Foundation` (the projection only spells it in signatures).
+    winrt::event_token back_revoked_{};
     bool back_registered_ = false;
 };
 

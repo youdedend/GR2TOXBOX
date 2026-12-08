@@ -32,9 +32,15 @@ struct SystemNavigationManager : Windows::Foundation::IInspectable {
     // Add and remove are const in the real projection: the wrapper is immutable and
     // the subscription lives behind the ABI pointer, which is why `const auto
     // navigation = ...` followed by a subscribe and a revoke compiles on the console.
-    Windows::Foundation::event_token BackRequested(
-        const Windows::Foundation::EventHandler<BackRequestedEventArgs>&) const;
-    void BackRequested(const Windows::Foundation::event_token&) const;
+    // The real event is
+    //   TypedEventHandler<SystemNavigationManager, BackRequestedEventArgs>
+    // -- the sender is the manager, not IInspectable. Carrying EventHandler<T> here
+    // let a handler taking (IInspectable const&, ...) compile on the host and fail
+    // on the Windows runner, so the stub spells the delegate the way the projection
+    // does and its constructor checks the handler's signature.
+    ::winrt::event_token BackRequested(
+        const Windows::Foundation::TypedEventHandler<SystemNavigationManager, BackRequestedEventArgs>&) const;
+    void BackRequested(const ::winrt::event_token&) const;
 };
 struct CoreWindow : Windows::Foundation::IInspectable {
     CoreWindow() = default;
