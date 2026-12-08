@@ -18,6 +18,8 @@ target_compile_definitions(gr2port PRIVATE GR2_BLACKBOX=1 GR2_RENDERER_D3D12=1)
 target_sources(gr2port PRIVATE
     ${PROJECT_SOURCE_DIR}/src/uwp/blackbox_log.cpp
     ${PROJECT_SOURCE_DIR}/src/uwp/blackbox_log.h
+    ${PROJECT_SOURCE_DIR}/src/uwp/xbox_guardrails.h
+    ${PROJECT_SOURCE_DIR}/src/uwp/xbox_input_latch.h
     ${PROJECT_SOURCE_DIR}/src/core/uwp_guest_arena.cpp
     ${GR2_D3D12_DIR}/detile.cpp
     ${GR2_D3D12_DIR}/detile_layout.cpp

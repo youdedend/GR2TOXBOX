@@ -47,6 +47,16 @@ struct RenderPresetConfig {
 inline constexpr uint32_t kDeviceIdXboxSeriesS = 0x1D27FABB;
 inline constexpr uint32_t kDeviceIdXboxSeriesSDevkit = 0x5AD61B3B;
 inline constexpr uint32_t kDeviceIdXboxSeriesX = 0x2F7A32BD;
+/// The second identifier in circulation for the same console.
+///
+/// The playbook's template (`templates/xbox_hardware_tier.h`, synced at 87802ee)
+/// spells the Series X as `0x2F7A3DFF` and calls this one "legacy"; the hardware
+/// log from this port and the SDK header both report `0x2F7A32BD`. Rather than
+/// bet a console's model detection on which of the two a given OS build answers,
+/// both are accepted: a build that knows only one reports "Xbox One" on the
+/// other, which is exactly the bug the comment above records, one identifier
+/// further along.
+inline constexpr uint32_t kDeviceIdXboxSeriesXAlt = 0x2F7A3DFF;
 inline constexpr uint32_t kDeviceIdXboxSeriesXDevkit = 0xDE8A5661;
 
 inline ConsoleTier DetectConsoleTier() noexcept {
@@ -61,6 +71,7 @@ inline ConsoleTier DetectConsoleTier() noexcept {
     case kDeviceIdXboxSeriesSDevkit:
         return ConsoleTier::SeriesS;
     case kDeviceIdXboxSeriesX:
+    case kDeviceIdXboxSeriesXAlt:
     case kDeviceIdXboxSeriesXDevkit:
         return ConsoleTier::SeriesX;
     default:

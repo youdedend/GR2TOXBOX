@@ -13,6 +13,29 @@ struct CoreDispatcher {
 struct CoreCursor {
     CoreCursor(std::nullptr_t) noexcept {}
 };
+// The controller's B button on Xbox is this event, not an input: an app that does
+// not mark it Handled is closed by the shell (playbook landmine #28). The stub
+// carries the real shape -- a projectable argument type, a GetForCurrentView that
+// can answer null, and an event that is both subscribed and revoked with a token --
+// because the negative fixture below relies on `Handled` being the only way to
+// consume it.
+struct BackRequestedEventArgs : Windows::Foundation::IInspectable {
+    void Handled(bool) const;
+    bool Handled() const;
+};
+struct SystemNavigationManager : Windows::Foundation::IInspectable {
+    SystemNavigationManager() = default;
+    SystemNavigationManager(std::nullptr_t) noexcept {}
+    SystemNavigationManager& operator=(std::nullptr_t) noexcept { return *this; }
+    explicit operator bool() const noexcept;
+    static SystemNavigationManager GetForCurrentView();
+    // Add and remove are const in the real projection: the wrapper is immutable and
+    // the subscription lives behind the ABI pointer, which is why `const auto
+    // navigation = ...` followed by a subscribe and a revoke compiles on the console.
+    Windows::Foundation::event_token BackRequested(
+        const Windows::Foundation::EventHandler<BackRequestedEventArgs>&) const;
+    void BackRequested(const Windows::Foundation::event_token&) const;
+};
 struct CoreWindow : Windows::Foundation::IInspectable {
     CoreWindow() = default;
     CoreWindow(std::nullptr_t) noexcept {}

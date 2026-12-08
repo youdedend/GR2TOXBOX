@@ -15,6 +15,62 @@ Series X|S.
 
 ## [Unreleased]
 
+### Xbox — Series X|S stability & performance hardening (playbook `87802ee`)
+
+Synced `youdedend/xbox-uwp-playbook` to `87802ee` (55 verified landmines, 33 CI
+lessons) and implemented the console protections it lists that this port was
+missing. Every rule below is enforced by the pre-flight audit and, where the
+decision is arithmetic, by a unit test that runs on the build host.
+
+- **`B` can no longer exit the app** (`uwp/uwp_main.cpp`): the controller's back
+  button is `SystemNavigationManager::BackRequested` on Xbox, and an app that does
+  not mark it handled is *closed* by the shell -- so the launcher's own B handling
+  never ran (landmine #28). The handler is registered in `SetWindow`, on the ASTA
+  thread that owns the CoreWindow, and dropped again in `Uninitialize`.
+- **The app suspends instead of being killed** (landmine #41): `Suspending` now
+  zeroes the rumble, pauses the guest, calls `IDXGIDevice3::Trim()` through the new
+  `Renderer::TrimForSuspend()`, and stops the XAudio2 engine -- all *before* the
+  deferral is completed, which is the deadline that matters. `Resuming` restarts
+  the engine.
+- **A GPU hang ends the process cleanly** (landmines #22/#23): `DXGI_ERROR_DEVICE_HUNG`
+  records the reason, flushes both log files and calls `TerminateProcess` without
+  running a single D3D12 destructor, because those destructors fault inside
+  `umd12ddi_arden` once the UMD is gone. `UINT64_MAX` from `GetCompletedValue()` is
+  no longer read as "completed" in `device.cpp`, `command.cpp` or
+  `backend_surface.cpp`; fence waits are bounded at 2 s.
+- **No `ALLOW_TEARING` on a CoreWindow swapchain** (landmine #16): the flag is
+  never passed on the console (`kConsoleAllowsTearing`), and VSync is toggled only
+  through `Present`'s `SyncInterval`.
+- **Memory pressure is handled in bands** (landmines #24/#31/#32): `Session` polls
+  the process commit once a second against the console's pool, logs each band
+  change, and compacts the process heap at the critical band (past 4,800 MiB of
+  5,120). Cold-texture eviction stays in the D3D12 allocator, which already trims
+  against its own budget every frame.
+- **The OS/UI core is reserved** (landmine #18): `Session::SetLocalState` enables
+  the core reservation on a console and starts the periodic affinity re-walk, so
+  the guest and the workers cannot starve DWM or the watchdog on a 4c/8t dev kit.
+- **Logs are shareable while running** (landmine #20): every boot/crash log handle
+  is opened `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, so a Device
+  Portal download of a live title no longer returns zero bytes.
+- **The crash handler validates its stack** (landmine #39): both stack walkers
+  (`src/uwp/blackbox_log.cpp` and `src/graphics/gr2port/fault_report.cpp`) check
+  `RSP` against the TEB's `StackBase`/`StackLimit` before unwinding, and stop when a
+  frame leaves them, instead of producing a second fault inside the reporter.
+- **One `A` press is one action** (landmine #53): the launcher's edges come from
+  `Uwp::Input::Latch` (strict `now && !previous`), and a screen transition consumes
+  the rest of the frame -- which fixes a real double-fire where `B` closed the Debug
+  page and then acted on the page underneath.
+- **Safe Mode unlatches itself after 30 s of healthy frames**: a crash-loop flag
+  that only clears on a clean exit never clears on a console, where the player
+  leaves through the guide.
+
+New host-testable modules: `src/uwp/xbox_guardrails.h` (fence retirement, stack
+bounds, worker caps, memory bands, Safe Mode window) and `src/uwp/xbox_input_latch.h`,
+with `xbox_guardrails_test.cpp` and `xbox_input_latch_test.cpp` wired into
+`tools/ci/local_precheck.sh`. `scripts/xbox_preflight_audit.py` gained structural
+checks for #16, #20, #22/#23, #28, #39, #41 and #53, and refuses the function-local
+`static bool was[]` latch and a literal `ResizeTarget(0, 0)`.
+
 ### Fixed
 
 - **Xbox: the launcher no longer waits five minutes for a scene that is already

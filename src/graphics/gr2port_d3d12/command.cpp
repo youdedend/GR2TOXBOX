@@ -10,6 +10,7 @@
 
 #include "common/logging/log.h"
 #include "graphics/gr2port_d3d12/arena.h"
+#include "uwp/xbox_guardrails.h"
 
 namespace Gr2Port::D3D12 {
 namespace { std::atomic<std::uint32_t> pass_sequence{0}; }
@@ -412,7 +413,13 @@ CommandList CommandRing::BeginFrame() {
     // waits on the work of three frames ago, so a frame that is slightly heavy
     // does not stall the one being recorded now.
     if (frame.fence_value != 0 && device_->timeline_fence) {
-        if (device_->timeline_fence->GetCompletedValue() < frame.fence_value) {
+        // Landmine #23: `UINT64_MAX` is what a *removed* device reports, and a bare
+        // `completed < value` test would read it as "the GPU is far ahead", skip
+        // the wait, and record into a device that will never finish anything.
+        // `FenceRetired` is false for it, so the wait is entered and `WaitForFence`
+        // reports the removal instead.
+        const u64 completed = device_->timeline_fence->GetCompletedValue();
+        if (!Gr2Port::Uwp::Guard::FenceRetired(completed, frame.fence_value)) {
             const auto start = std::chrono::steady_clock::now();
             WaitForFence(*device_, frame.fence_value);
             const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(

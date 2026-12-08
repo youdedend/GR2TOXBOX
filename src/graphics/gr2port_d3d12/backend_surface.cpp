@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/logging/log.h"
+#include "common/thread.h"
 #include "core/game_check/game_patches.h"
 #include "graphics/gr2port_d3d12/ui_d3d12.h"
 #include "graphics/gr2port_d3d12/look_d3d12.h"
@@ -36,6 +37,7 @@
 #include "graphics/gr2port_d3d12/uwp/uwp_main.h"
 #include "graphics/gr2port_d3d12/imgui_gpu.h"
 #include "uwp/blackbox_log.h"
+#include "uwp/xbox_guardrails.h"
 
 
 #if defined(GR2_XBOX_UWP)
@@ -270,7 +272,19 @@ bool BeginSceneAttachment() {
     // surface's own renderers and the pipeline cache, and holding surface_mutex
     // across a minute of PSO creation is exactly the freeze this replaces.
     attach_worker = std::jthread([s](std::stop_token) {
-        Blackbox::Milestone("attach worker entered");
+        // Landmines #30/#40: exactly one warm-up worker, below normal priority.
+        //
+        // Dev Mode exposes 4 physical cores / 8 threads, and a shader pool sized by
+        // `std::thread::hardware_concurrency()` (Dolphin's old default) drops a
+        // Series S to 30 FPS even when the frames are ready. This backend creates
+        // one worker, which is already under the playbook's cap of two, but it is
+        // also *below normal*: the launcher's frame loop on the CoreWindow thread
+        // is presenting a progress page while this runs, and a compile that wins
+        // the CPU against the compositor makes a minute of loading look like a
+        // stutter.
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+        Common::SetCurrentThreadName("GR2port:AttachW");
+        Blackbox::Milestone("attach worker entered (one worker, below normal priority)");
         const bool ok = s->AttachSceneRenderers();
         // Publish the result first, then say so. The reverse order leaves a
         // window in which the log says the scene is ready and the loop is still
@@ -283,6 +297,20 @@ bool BeginSceneAttachment() {
         Blackbox::Milestone("attach worker exiting");
     });
     return true;
+}
+
+void TrimForSuspend() {
+    // Landmine #41. Deliberately a full lock and then a short call rather than
+    // "best effort, no lock": Trim() walks the driver's residency list, and doing
+    // that while the frame loop is releasing a resource is a use-after-free inside
+    // the UMD. The worker that matters -- a pipeline attach -- is joined by the
+    // launcher before the guest starts, so this never waits a minute.
+    const std::scoped_lock lock{surface_mutex};
+    if (!surface || !surface->ready) {
+        Blackbox::Milestone("suspend trim: no device yet, nothing to trim");
+        return;
+    }
+    D3D12::TrimForSuspend(surface->device);
 }
 
 std::string AdapterName() {
@@ -424,7 +452,12 @@ bool Tick() {
         Blackbox::Milestone("swapchain resize completed after GPU idle");
     }
     auto list=s.ring.BeginFrame(); if(!list.IsValid()) {s.ready=false;return false;}
-    const u64 completed=d.timeline_fence->GetCompletedValue();
+    // Landmine #23: a removed device reports UINT64_MAX, which would tell the
+    // residency accountant and the allocator that every frame ever submitted has
+    // retired -- releasing resources the GPU may still be reading. Zero is the
+    // safe answer: nothing is known to be complete.
+    const u64 completed_raw=d.timeline_fence->GetCompletedValue();
+    const u64 completed=Gr2Port::Uwp::Guard::FenceReportsRemovedDevice(completed_raw)?0:completed_raw;
     const u64 submission=d.timeline_value+1; // EndFrame's next actual timeline signal.
     bool ui_ok=true;
     if(s.attached) {

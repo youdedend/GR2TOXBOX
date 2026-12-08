@@ -10,6 +10,7 @@
 #include "common/logging/log.h"
 #include "core/uwp_memory.h"
 #include "uwp/blackbox_log.h"
+#include "uwp/xbox_guardrails.h"
 #include "graphics/gr2port_d3d12/device.h"
 
 #if defined(GR2_XBOX_UWP)
@@ -101,6 +102,41 @@ void ResolveCaps(IDXGIAdapter4* adapter, ID3D12Device8* device, bool tearing, Ca
                                               sizeof(options5)))) {
         caps.raytracing = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
     }
+}
+
+/// Landmines #22/#23, and the reason this is not a `return false` somewhere.
+///
+/// After `0x887A0006` (`DXGI_ERROR_DEVICE_HUNG`) on Xbox Series X|S the D3D12
+/// *destructors themselves* fault inside `umd12ddi_arden.dll+0x30363`: the UMD the
+/// device was created against is gone, and every `Release()` on a resource, heap,
+/// allocator or command list walks into it. Unwinding out of a failed present is
+/// therefore not a recovery path -- it is a second crash, this time with the log
+/// already half-written.
+///
+/// So the console does what the playbook says: record the reason, flush both log
+/// files with a real `FlushFileBuffers`, and end the process without running a
+/// single D3D12 destructor. Desktop keeps the normal error path, because a Win64
+/// build can legitimately lose and reacquire a device and has no UMD to fault in.
+///
+/// `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET` are *not* in this set:
+/// those return through the caller and let it rebuild the swapchain, which is what
+/// the desktop build has always done.
+void HandleDeviceFailure(Device& device, HRESULT hr) noexcept {
+    BlackboxRecordDeviceRemoved(device.device.Get());
+    if (hr != DXGI_ERROR_DEVICE_HUNG) {
+        return;
+    }
+#if defined(GR2_XBOX_UWP)
+    constexpr UINT kExitDeviceHung = 3;
+    Gr2Port::Blackbox::Milestone(
+        "DEVICE_HUNG 0x887A0006: flushing logs and exiting without running D3D12 "
+        "destructors (landmine #22/#23)");
+    Gr2Port::Blackbox::Flush();
+    ::TerminateProcess(::GetCurrentProcess(), kExitDeviceHung);
+#else
+    Gr2Port::Blackbox::Milestone(
+        "DEVICE_HUNG 0x887A0006 on a desktop build: reporting it to the caller");
+#endif
 }
 
 bool EnableTearing(IDXGIFactory6* factory, bool allow) {
@@ -232,7 +268,7 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
 #endif
     HRESULT hr = CreateDXGIFactory2(factory_flags, IID_PPV_ARGS(&out.factory));
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(out.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(out, hr);
         LOG_CRITICAL(Graphics, "D3D12: CreateDXGIFactory2 failed: {}", HresultToString(hr));
         return false;
     }
@@ -243,7 +279,20 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
         return false;
     }
 
-    const bool tearing = EnableTearing(out.factory.Get(), desc.allow_tearing && !out.core_window);
+    // Landmine #16: `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` on an Xbox UWP
+    // `CoreWindow` swapchain turns a VSync-off frame into an instant
+    // `0x887A0005` -> `0x887A0007` (`DXGI_ERROR_DEVICE_RESET`) on `SraKmd_arden`.
+    // The console never asks for it, and the flag is never passed: VSync is toggled
+    // purely through `Present`'s `SyncInterval` (1 vs 0), which needs no flag and no
+    // swapchain recreation. `!out.core_window` is the ban; `EnableTearing` still
+    // queries support so the Debug page can report what the adapter claims.
+#if defined(GR2_XBOX_UWP)
+    constexpr bool kConsoleAllowsTearing = false;
+#else
+    constexpr bool kConsoleAllowsTearing = true;
+#endif
+    const bool tearing = EnableTearing(
+        out.factory.Get(), desc.allow_tearing && !out.core_window && kConsoleAllowsTearing);
 
     // --- Device ------------------------------------------------------------
     // Feature level and shader model are independent contracts. SraKmd_arden on
@@ -257,7 +306,7 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
 
     hr = D3D12CreateDevice(out.adapter.Get(), kFeatureLevel, IID_PPV_ARGS(&out.device));
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(out.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(out, hr);
         LOG_CRITICAL(Graphics, "D3D12: D3D12CreateDevice failed: {} (FL {:#x} is required)",
                      HresultToString(hr), static_cast<u32>(kFeatureLevel));
         return false;
@@ -283,7 +332,7 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
     queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
     hr = out.device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&out.graphics_queue));
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(out.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(out, hr);
         LOG_CRITICAL(Graphics, "D3D12: CreateCommandQueue(DIRECT) failed: {}",
                      HresultToString(hr));
         return false;
@@ -293,7 +342,7 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
     queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
     hr = out.device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&out.compute_queue));
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(out.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(out, hr);
         // A compute queue is an optimisation (detiling and skinning overlap the
         // graphics queue); fall back to running those on the graphics queue.
         LOG_WARNING(Graphics, "D3D12: CreateCommandQueue(COMPUTE) failed: {}; "
@@ -305,7 +354,7 @@ bool CreateDevice(const DeviceDesc& desc, Device& out) {
     // --- Timeline fence ----------------------------------------------------
     hr = out.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&out.timeline_fence));
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(out.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(out, hr);
         LOG_CRITICAL(Graphics, "D3D12: CreateFence failed: {}", HresultToString(hr));
         return false;
     }
@@ -417,7 +466,12 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
     // and is the fast path on desktop.
     swap_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     swap_desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    swap_desc.Flags = device.tearing_enabled ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    // A CoreWindow swapchain is created with no flags at all: `ALLOW_TEARING` is
+    // never legal there (landmine #16), and `device.tearing_enabled` already
+    // carries `!core_window`, so this is belt and braces on the one line that a
+    // future change would be most tempted to "simplify".
+    swap_desc.Flags =
+        (device.tearing_enabled && !device.core_window) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     // A CoreWindow swapchain must be created with a scaling of
     // DXGI_SCALING_STRETCH (ASPECT_RATIO_STRETCH is rejected on Xbox).
     swap_desc.Scaling = device.core_window ? DXGI_SCALING_STRETCH : DXGI_SCALING_NONE;
@@ -432,7 +486,7 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
         hr = device.factory->CreateSwapChainForCoreWindow(
             device.graphics_queue.Get(), core_window, &swap_desc, nullptr, &base);
         if (FAILED(hr)) {
-            if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device.device.Get());
+            if (IsDeviceLost(hr)) HandleDeviceFailure(device, hr);
             LOG_CRITICAL(Graphics, "D3D12: CreateSwapChainForCoreWindow failed: {}",
                          HresultToString(hr));
             return false;
@@ -454,7 +508,7 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
                                                     static_cast<HWND>(desc.hwnd), &swap_desc,
                                                     nullptr, nullptr, &base);
         if (FAILED(hr)) {
-            if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device.device.Get());
+            if (IsDeviceLost(hr)) HandleDeviceFailure(device, hr);
             LOG_CRITICAL(Graphics, "D3D12: CreateSwapChainForHwnd failed: {}",
                          HresultToString(hr));
             return false;
@@ -466,7 +520,7 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
 
     hr = base.As(&device.swapchain);
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(device, hr);
         LOG_CRITICAL(Graphics, "D3D12: swapchain does not expose IDXGISwapChain4");
         return false;
     }
@@ -559,7 +613,7 @@ bool ResizeSwapchain(Device& device, u32 width, u32 height) {
     const HRESULT hr = device.swapchain->ResizeBuffers(device.buffer_count, width, height,
                                                        device.swapchain_format, flags);
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(device, hr);
         LOG_CRITICAL(Graphics, "D3D12: ResizeBuffers({}x{}) failed: {}", width, height,
                      HresultToString(hr));
         return false;
@@ -580,7 +634,7 @@ bool Present(Device& device, bool vsync) {
         return true;
     }
     if (FAILED(hr)) {
-        if (IsDeviceLost(hr)) BlackboxRecordDeviceRemoved(device.device.Get());
+        if (IsDeviceLost(hr)) HandleDeviceFailure(device, hr);
         LOG_CRITICAL(Graphics, "D3D12: Present failed: {}", HresultToString(hr));
         return false;
     }
@@ -591,14 +645,53 @@ void WaitForFence(Device& device, u64 value) {
     if (!value || !device.timeline_fence || !device.timeline_event) {
         return;
     }
-    if (device.timeline_fence->GetCompletedValue() >= value) {
+    // Landmine #23: a removed device reports `UINT64_MAX` from
+    // `GetCompletedValue()`, and the obvious `completed >= value` test then says
+    // "finished" at precisely the moment nothing will ever finish. The frame loop
+    // would go on to submit, wait and finally destroy against a dead UMD. The test
+    // lives in `uwp/xbox_guardrails.h` so the host build can pin it.
+    const u64 completed = device.timeline_fence->GetCompletedValue();
+    if (Uwp::Guard::FenceReportsRemovedDevice(completed)) {
+        HandleDeviceFailure(device, DXGI_ERROR_DEVICE_REMOVED);
+        return;
+    }
+    if (Uwp::Guard::FenceRetired(completed, value)) {
         return;
     }
     if(FAILED(device.timeline_fence->SetEventOnCompletion(value, device.timeline_event))) {
-        BlackboxRecordDeviceRemoved(device.device.Get());
+        HandleDeviceFailure(device, DXGI_ERROR_DEVICE_REMOVED);
         return;
     }
-    WaitForSingleObjectEx(device.timeline_event, INFINITE, FALSE);
+    // Bounded, because an unbounded wait on a fence the GPU will never signal is
+    // indistinguishable from a deadlock -- and on a console it is the watchdog,
+    // not the app, that ends it.
+    constexpr DWORD kFenceTimeoutMs = 2000;
+    if (WaitForSingleObjectEx(device.timeline_event, kFenceTimeoutMs, FALSE) != WAIT_OBJECT_0) {
+        Gr2Port::Blackbox::Milestone(
+            "fence wait timed out at 2000 ms; reporting the device as failed");
+        HandleDeviceFailure(device, DXGI_ERROR_DEVICE_REMOVED);
+    }
+}
+
+void TrimForSuspend(Device& device) {
+    // Landmine #41: Xbox freezes the process when the PLM `Suspending` deferral is
+    // completed. If the driver's residency working set is still resident at that
+    // moment, the OS reclaims it the hard way on resume -- the title comes back
+    // from the guide with its allocations evicted, or never comes back at all and
+    // is terminated. `IDXGIDevice3::Trim()` is the documented way to say "nothing
+    // is being drawn; drop what you can" and it is cheap (it does not wait).
+    if (!device.device) {
+        return;
+    }
+    ComPtr<IDXGIDevice3> dxgi;
+    if (FAILED(device.device.As(&dxgi)) || !dxgi) {
+        // IDXGIDevice3 is not the interesting failure: a device that does not
+        // implement it is still trimmable by the platform on its own terms.
+        Gr2Port::Blackbox::Milestone("suspend trim skipped: no IDXGIDevice3 on this device");
+        return;
+    }
+    dxgi->Trim();
+    Gr2Port::Blackbox::Milestone("suspend trim: IDXGIDevice3::Trim() called before the deferral");
 }
 
 u64 SignalFence(Device& device) {
@@ -606,7 +699,7 @@ u64 SignalFence(Device& device) {
     if (device.graphics_queue && device.timeline_fence) {
         const HRESULT hr = device.graphics_queue->Signal(device.timeline_fence.Get(), value);
         if (FAILED(hr)) {
-            BlackboxRecordDeviceRemoved(device.device.Get());
+            HandleDeviceFailure(device, hr);
             LOG_ERROR(Graphics,"D3D12 fence signal failed: {}",HresultToString(hr));
             return 0;
         }

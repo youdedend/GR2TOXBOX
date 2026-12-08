@@ -3,12 +3,16 @@
 
 #include "uwp/xbox_session.h"
 
+#include "common/thread.h"
 #include "core/debug_state.h"
 #include "core/emulator_state.h"
+#include "core/uwp_memory.h"
+#include "graphics/gr2port_d3d12/presenter.h"
 #include "imgui/imgui_layer.h"
 #include "uwp/blackbox_log.h"
 #include "uwp/sdl3_shim/audio_output.h"
 #include "uwp/sdl3_shim/pad_state.h"
+#include "uwp/xbox_guardrails.h"
 #include "uwp/xbox_hardware_tier.h"
 #include "uwp/xbox_safe_mode.h"
 #include "uwp/xbox_ui_theme.h"
@@ -18,6 +22,17 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+
+// HeapCompact/GetProcessHeap for the 5,120 MiB relief path. NOMINMAX first: the
+// file uses std::min-style code nowhere yet, but a later std::min here would break
+// with the min() macro unreadable, and this is the include that would bring it in.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 namespace Gr2Port::Uwp::Session {
 
@@ -50,6 +65,61 @@ bool g_previous_a = false;
 std::chrono::steady_clock::time_point g_release_seen{};
 bool g_release_pending = false;
 constexpr auto kResumeDelay = std::chrono::milliseconds(250);
+
+/// How often the process commit is probed against the console's pool.
+///
+/// The probe is a WinRT call (`Linux`-side: a `GetProcessMemoryInfo`), not a
+/// counter read, so it is throttled well below the frame rate: memory pressure
+/// changes over seconds, and the response (`HeapCompact`) is a full heap walk.
+constexpr std::uint64_t kMemoryProbePeriodMs = 1000;
+
+/// The last band seen, so a transition is logged once instead of every frame.
+Guard::MemoryPressure g_last_pressure = Guard::MemoryPressure::None;
+
+/// Landmines #24/#31/#32: keep the process inside the 5,120 MiB Game-mode pool.
+///
+/// The D3D12 allocator already trims its own heap against its 1,200 MiB budget
+/// (`Allocator::BeginFrame`), so what is left for this function is the *process*
+/// commit: the guest, the host allocator and whatever the driver holds resident.
+/// Under `Critical` -- past 4,800 MiB -- the process heap is compacted, which is
+/// the only lever this layer has that returns memory without a frame cost the
+/// player would notice, and it is why the compaction is not attempted at
+/// `Elevated`.
+void PollMemoryPressure() {
+    static std::uint64_t last_probe = 0;
+    const std::uint64_t now = GetTickCount64();
+    if (last_probe != 0 && now - last_probe < kMemoryProbePeriodMs) {
+        return;
+    }
+    last_probe = now;
+
+    const std::uint64_t limit = Core::Xbox::AppMemoryUsageLimit();
+    const std::uint64_t commit = Core::Xbox::AppMemoryUsage();
+    const Guard::MemoryPressure pressure = Guard::ClassifyPressure(commit, limit);
+    if (pressure == g_last_pressure) {
+        if (Guard::ShouldCompactHeap(pressure)) {
+            // Still critical: compact once per probe rather than once per
+            // transition, because the first compaction may not have been enough.
+            ::HeapCompact(::GetProcessHeap(), 0);
+        }
+        return;
+    }
+    g_last_pressure = pressure;
+
+    char line[160];
+    std::snprintf(line, sizeof(line), "memory pressure -> %s (commit=%llu MiB limit=%llu MiB)",
+                  pressure == Guard::MemoryPressure::Critical
+                      ? "critical"
+                      : pressure == Guard::MemoryPressure::Elevated ? "elevated" : "none",
+                  static_cast<unsigned long long>(commit / (1024ull * 1024ull)),
+                  static_cast<unsigned long long>(limit / (1024ull * 1024ull)));
+    Blackbox::Milestone(line);
+
+    if (Guard::ShouldCompactHeap(pressure)) {
+        ::HeapCompact(::GetProcessHeap(), 0);
+        Blackbox::Milestone("memory pressure critical: HeapCompact(process heap) issued");
+    }
+}
 
 const char* TierName(xbox::hw::ConsoleTier tier) {
     switch (tier) {
@@ -162,6 +232,26 @@ void SetLocalState(const std::wstring& local_state) {
         g_guard = std::make_unique<xbox::recovery::BootGuard>(local_state);
     }
     g_tier.store(xbox::hw::DetectConsoleTier());
+
+    // Landmine #18, second half: `DecideReservedCores()` only does anything once
+    // the reservation is switched on, and nothing in the console build ever
+    // switched it on -- the guest was free to take every logical CPU, which is how
+    // the watchdog and DWM end up starved on a 4c/8t dev kit. One physical core
+    // (both SMT siblings) stays out of the guest's reach; the periodic re-walk is
+    // what keeps it that way, because a Windows thread does not inherit its
+    // creator's affinity.
+    if (Core::Xbox::IsRunningOnConsole()) {
+        Common::SetCoreReservationEnabled(true);
+        const std::uint64_t reserved = Common::GetReservedCoreMask();
+        char line[128];
+        std::snprintf(line, sizeof(line),
+                      "OS/UI core reservation enabled (mask=%#llx); guest and workers stay off it",
+                      static_cast<unsigned long long>(reserved));
+        Blackbox::Milestone(line);
+        Common::StartPeriodicAffinityRewalk();
+    } else {
+        Blackbox::Milestone("core reservation left off: not running on a console");
+    }
     std::string note = "console tier: ";
     note += ConsoleTierName();
     note += "; recommended preset: ";
@@ -195,15 +285,30 @@ void TickHealthyFrame() {
     }
     const std::scoped_lock lock{g_mutex};
     if (g_guard) {
-        g_guard->TickHealthyFrame();
+        // Landmine: a crash-loop flag that only clears on a clean exit never
+        // clears on a console -- the player leaves through the guide, the process
+        // is suspended and later terminated, and the next launch is in Safe Mode
+        // for no reason. `Guard::kSafeModeHealthyWindowMs` (30 s) is past the
+        // shader attach, the first scene and the first audio buffer, which is
+        // evidence enough that the configuration works.
+        g_guard->TickHealthyFrame(Guard::kSafeModeHealthyWindowMs);
     }
 }
 
 void NotifySuspending() {
-    // The pad may be the thing that is about to disappear, so it is told to stop
-    // before anything else.
+    // The order matters, and it is the order the playbook records (landmine #41):
+    //
+    //   1. stop the pad, because it may be the thing that is about to disappear;
+    //   2. stop the guest, so no new command lists are recorded against a device
+    //      that is about to have its residency working set dropped;
+    //   3. `IDXGIDevice3::Trim()`, while the GPU is quiescent;
+    //   4. stop the audio engine, which is what prevents the post-Guide glitch.
+    //
+    // All four happen *before* the caller completes the deferral. The console
+    // freezes the process the moment it does, and work left until after that is
+    // work that never runs -- which is how a title gets terminated instead of
+    // suspended.
     Gr2Sdl::Pad::Rumble(0.0f, 0.0f);
-    Gr2Sdl::Audio::Suspend();
     if (EmulatorState::GetInstance()->IsGameRunning()) {
         // Pausing records the guest clock now; ResumeGuestThreads adds the whole
         // frozen interval back to the process time counter, which is what keeps
@@ -211,8 +316,16 @@ void NotifySuspending() {
         DebugState.PauseGuestThreads();
         g_reason.store(PauseReason::AwaitResumeAfterSuspend);
     }
+    // Never fatal: a host-test build, or a suspend that arrives before the first
+    // swapchain, has no device to trim.
+    try {
+        Renderer::TrimForSuspend();
+    } catch (...) {
+        Blackbox::Milestone("suspend trim threw; continuing to complete the deferral");
+    }
+    Gr2Sdl::Audio::Suspend();
     Blackbox::Milestone(
-        "app model suspend: rumble zeroed, audio engine stopped, guest paused");
+        "app model suspend: rumble zeroed, guest paused, device trimmed, audio stopped");
 }
 
 void NotifyResuming() {
@@ -229,6 +342,8 @@ void Update() {
         ImGui::Layer::AddLayer(&g_overlay);
         g_layer_added = true;
     }
+
+    PollMemoryPressure();
 
     const Gr2Sdl::Pad::State pad = Gr2Sdl::Pad::Read();
     g_pad_connected.store(pad.connected, std::memory_order_release);

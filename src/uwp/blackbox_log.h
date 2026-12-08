@@ -14,6 +14,11 @@ void Initialize() noexcept;
 // Only the current thread/callback is covered (not arbitrary worker threads).
 void RunGuarded(void (*callback)(void*), void* context);
 void Write(const char* text, std::size_t size, bool flush = false) noexcept;
+/// Forces both log files to disk (`FlushFileBuffers`) without writing a line.
+/// This is what the device-hang path calls before ending the process: a log that
+/// is still in the file cache when `TerminateProcess` runs is a log with the last
+/// and most interesting lines missing.
+void Flush() noexcept;
 void Milestone(const char* text) noexcept;
 void RecordHresultException(const char* stage, std::int32_t hr, const char* message) noexcept;
 void RecordException(const char* stage, const char* message) noexcept;

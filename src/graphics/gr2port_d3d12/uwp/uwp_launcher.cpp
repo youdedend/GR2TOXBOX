@@ -37,6 +37,7 @@
 #include "uwp/sdl3_shim/pad_state.h"
 #include "uwp/blackbox_log.h"
 #include "uwp/xbox_atomic_save.h"
+#include "uwp/xbox_input_latch.h"
 #include "uwp/xbox_session.h"
 #include "uwp/xbox_ui_theme.h"
 #include "uwp/xbox_wifi_log_server.h"
@@ -610,6 +611,21 @@ struct PadInput {
     bool lb_pressed = false, rb_pressed = false, view_pressed = false, menu_pressed = false;
     float left_x = 0.0f, left_y = 0.0f;
     bool connected = false;
+    /// Set once a handler has changed screens on this frame (landmine #53).
+    bool consumed = false;
+
+    /// A screen transition consumed this frame.
+    ///
+    /// The bug this closes: `B` inside Debug popped back, and then the `switch` ran
+    /// the handler for the screen underneath with the *same* `b_pressed`, so one
+    /// press also went up a folder in the browser. Clearing the edges here means a
+    /// screen only ever sees input that arrived while it was already on screen.
+    void Consume() {
+        a_pressed = b_pressed = x_pressed = y_pressed = false;
+        up_pressed = down_pressed = left_pressed = right_pressed = false;
+        lb_pressed = rb_pressed = view_pressed = menu_pressed = false;
+        consumed = true;
+    }
 
     [[nodiscard]] Launcher::Buttons Held() const {
         Launcher::Buttons held;
@@ -628,6 +644,11 @@ struct PadInput {
         return held;
     }
 };
+
+/// The one rising-edge latch the launcher has. File scope rather than a
+/// function-local static so a transition can mark the frame consumed, and so the
+/// state cannot quietly diverge between two call sites.
+Gr2Port::Uwp::Input::Latch g_pad_latch;
 
 /// Reads the pad and turns it into this frame's edges. Called exactly once per
 /// frame, and every screen uses the value it returns.
@@ -653,13 +674,12 @@ PadInput ReadPad(bool& previous_view, bool& previous_a) {
     in.left_x = pad.axes[static_cast<int>(Gr2Sdl::Pad::Axis::LeftX)];
     in.left_y = pad.axes[static_cast<int>(Gr2Sdl::Pad::Axis::LeftY)];
 
-    static bool was[static_cast<int>(Gr2Sdl::Pad::Button::Count)]{};
+    // The latch lives outside this function so a screen transition can consume the
+    // rest of the frame from anywhere in the launcher (landmine #53). `Pressed` is
+    // a strict rising edge: `now && !previous`, per button.
+    g_pad_latch.Begin();
     const auto edge = [&down](Gr2Sdl::Pad::Button button) {
-        const int index = static_cast<int>(button);
-        const bool now = down(button);
-        const bool rose = now && !was[index];
-        was[index] = now;
-        return rose;
+        return g_pad_latch.Pressed(static_cast<std::size_t>(button), down(button));
     };
     in.a_pressed = edge(Gr2Sdl::Pad::Button::South);
     in.b_pressed = edge(Gr2Sdl::Pad::Button::East);
@@ -1016,11 +1036,18 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
     if (ChordPressed(chord_held, chord_now) && session.nav.screen != Launcher::Screen::Debug) {
         Push(session.nav, Launcher::Screen::Debug);
         Blackbox::Milestone("debug menu opened with LB + RB + VIEW");
+        in.Consume(); // the chord must not also be a row press on Debug (landmine #53)
     }
     chord_held = chord_now;
 
     if (session.nav.screen == Launcher::Screen::Debug && in.b_pressed) {
         Pop(session.nav);
+        // Consume *here*, not at the end of the branch: the `switch` below now
+        // dispatches for the screen this pop just revealed, and before this line
+        // that screen saw the same `b_pressed` and acted on it too -- one B press
+        // closed Debug and went up a folder in the browser behind it.
+        Blackbox::Milestone("debug menu closed with B; the frame's input is consumed");
+        in.Consume();
     }
 
     switch (session.nav.screen) {
@@ -1052,6 +1079,7 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
         }
         if (go_browse) {
             session.OpenBrowser();
+            in.Consume();
         } else if (go_rescan) {
             session.game.reset();
             session.model.game.validated = false;
@@ -1072,6 +1100,13 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
             session.PersistSettings();
         } else if (in.menu_pressed) {
             Push(session.nav, Launcher::Screen::Options);
+            in.Consume();
+        }
+        if (in.consumed) {
+            // A transition happened on this frame; nothing else may read these
+            // edges, and the log says so once, so a support thread reading the
+            // boot log can tell a consumed press from an ignored one.
+            Blackbox::Milestone("launcher: screen transition consumed this frame's input");
         }
         break;
     }
@@ -1120,8 +1155,12 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
                 session.nav.screen = Launcher::Screen::Home;
                 session.nav.back_to = Launcher::Screen::Home;
             }
+            in.Consume();
         } else if (in.y_pressed) {
             session.ConfirmBrowserSelection();
+            // Confirming a dump leaves this screen for Home; the same Y (or the A
+            // that follows it) must not confirm something on the next one.
+            in.Consume();
         } else if (in.x_pressed) {
             if (!session.model.browser.current_path.empty()) {
                 EnterFolder(session.model.browser,
@@ -1154,6 +1193,7 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
                     // rebuilds its own label.
                     if (row.id != nullptr && std::string{row.id} == kIdGameFolder) {
                         session.OpenBrowser();
+                        in.Consume();
                     } else if (row.id != nullptr && std::string{row.id} == kIdShaderCache) {
                         Blackbox::Milestone("options: shader-cache clear requested");
                     } else if (row.id != nullptr && std::string{row.id} == kIdIntegrity) {
@@ -1174,6 +1214,7 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
                 }
             } else if (in.b_pressed) {
                 Push(session.nav, Launcher::Screen::Home);
+                in.Consume();
             }
         }
         session.BuildPages();

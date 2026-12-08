@@ -13,6 +13,7 @@
 #include "common/types.h"
 #include "graphics/gr2port/fault_report.h"
 #include "graphics/gr2port/pipeline.h"
+#include "uwp/xbox_guardrails.h"
 
 namespace Gr2Port {
 
@@ -38,11 +39,49 @@ std::string Describe(u64 address) {
     return fmt::format("{}+{:#x}", name, address - reinterpret_cast<u64>(module));
 }
 
+// The current thread's stack bounds, or zeros when unavailable.
+//
+// The TEB is the cheap answer and the one that exists on both the console and the
+// desktop; `GetCurrentThreadStackLimits` is the documented public equivalent and
+// is used for a toolchain that does not spell `NtCurrentTeb`.
+void ThreadStackBounds(u64& base, u64& limit) {
+    base = limit = 0;
+#if defined(_MSC_VER)
+    const auto* teb = NtCurrentTeb();
+    if (teb != nullptr) {
+        base = reinterpret_cast<u64>(teb->NtTib.StackBase);
+        limit = reinterpret_cast<u64>(teb->NtTib.StackLimit);
+    }
+    if (base != 0 && limit != 0) {
+        return;
+    }
+#endif
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    base = static_cast<u64>(high);
+    limit = static_cast<u64>(low);
+}
+
 // The return addresses from the fault outward. A frame whose function has an exception handler
 // is marked with *.
+//
+// Playbook landmine #39: this walk trusts the stack pointer it is handed, and the
+// leaf-frame branch below *dereferences* it. After a stack overflow, a smashed
+// frame or a fault raised while already unwinding, `RSP` is not a stack pointer
+// and that read is a second fault inside the reporter. The bounds check is what
+// turns "the report is empty because the reporter crashed" into "the report says
+// the stack pointer was not trustworthy".
 std::string Stack(const CONTEXT& fault) {
     CONTEXT context = fault;
     std::string stack;
+    u64 stack_base = 0, stack_limit = 0;
+    ThreadStackBounds(stack_base, stack_limit);
+    const bool trusted =
+        Gr2Port::Uwp::Guard::StackPointerInBounds(context.Rsp, stack_base, stack_limit);
+    if (!trusted) {
+        return stack_base == 0 ? " (stack walk skipped: no TEB bounds)"
+                               : " (stack walk skipped: RSP outside the thread stack)";
+    }
     for (u32 i = 0; i < MaxFrames && context.Rip != 0; i++) {
         const u64 pc = context.Rip;
         DWORD64 image_base = 0;
@@ -59,6 +98,12 @@ std::string Stack(const CONTEXT& fault) {
             context.Rsp += sizeof(u64);
         }
         stack += fmt::format(" {}{}", Describe(pc), handler != nullptr ? "*" : "");
+        // The unwinder is supposed to move RSP further up the same stack. If it
+        // did not, the next iteration would unwind from a frame that is not one.
+        if (!Gr2Port::Uwp::Guard::StackPointerInBounds(context.Rsp, stack_base, stack_limit)) {
+            stack += " (stopped: frame pointer left the stack bounds)";
+            break;
+        }
     }
     return stack;
 }

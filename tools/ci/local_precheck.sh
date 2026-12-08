@@ -1275,7 +1275,9 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
     echo "local_precheck: building and running the self-tests"
     for pair in "xbox_chords_test:chords:GR2_CHORDS_SELFTEST" \
                 "display_mode_test:display:GR2_DISPLAY_SELFTEST" \
-                "xbox_gamepad_feel_test:feel:GR2_GAMEPAD_FEEL_SELFTEST"; do
+                "xbox_gamepad_feel_test:feel:GR2_GAMEPAD_FEEL_SELFTEST" \
+                "xbox_input_latch_test:latch:GR2_INPUT_LATCH_SELFTEST" \
+                "xbox_guardrails_test:guardrails:GR2_GUARDRAILS_SELFTEST"; do
         test=${pair%%:*}
         rest=${pair#*:}
         name=${rest%%:*}
@@ -1286,6 +1288,11 @@ if [ "$syntax_only" -eq 0 ] && [ "$failures" -eq 0 ]; then
             display) srcs=(src/tests/display_mode_test.cpp) ;;
             # Header-only: the stick shaping the pad shim applies.
             feel) srcs=(src/tests/xbox_gamepad_feel_test.cpp) ;;
+            # Header-only: the launcher's rising-edge latch (landmine #53).
+            latch) srcs=(src/tests/xbox_input_latch_test.cpp) ;;
+            # Header-only: fence retirement, stack bounds, worker caps, memory
+            # pressure bands and the Safe Mode window (landmines #18/23/24/30-32/39/40).
+            guardrails) srcs=(src/tests/xbox_guardrails_test.cpp) ;;
         esac
         # fmt::vformat is a compiled symbol, so the test binaries link fmt itself.
         # spdlog links fmt as a dependency, but these tests use fmt directly.

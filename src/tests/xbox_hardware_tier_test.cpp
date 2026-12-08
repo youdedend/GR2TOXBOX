@@ -74,6 +74,13 @@ void SeriesXIsRecognised() {
 
     Report(GAMING_DEVICE_VENDOR_ID_MICROSOFT, GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X_DEVKIT);
     CHECK(DetectConsoleTier() == ConsoleTier::SeriesX);
+
+    // Both Series X identifiers are in circulation (the SDK's, which the stub
+    // carries, and the one the playbook's template names). A build that matched
+    // only one of them would report "Xbox One" on the other, so both are pinned.
+    Report(GAMING_DEVICE_VENDOR_ID_MICROSOFT,
+           static_cast<GAMING_DEVICE_DEVICE_ID>(xbox::hw::kDeviceIdXboxSeriesXAlt));
+    CHECK(DetectConsoleTier() == ConsoleTier::SeriesX);
 }
 
 void UnknownModelFallsBackToXboxOne() {
@@ -101,7 +108,11 @@ void ConstantsMatchThePlatform() {
     CHECK(xbox::hw::kDeviceIdXboxSeriesS == 0x1D27FABB);
     CHECK(xbox::hw::kDeviceIdXboxSeriesSDevkit == 0x5AD61B3B);
     CHECK(xbox::hw::kDeviceIdXboxSeriesX == 0x2F7A32BD);
+    CHECK(xbox::hw::kDeviceIdXboxSeriesXAlt == 0x2F7A3DFF);
     CHECK(xbox::hw::kDeviceIdXboxSeriesXDevkit == 0xDE8A5661);
+    // The value the *platform* reports is what has to match a case label.
+    CHECK(static_cast<std::uint32_t>(GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X) ==
+          xbox::hw::kDeviceIdXboxSeriesX);
 }
 
 } // namespace

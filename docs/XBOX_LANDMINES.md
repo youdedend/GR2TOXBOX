@@ -1,6 +1,8 @@
-# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 15 Verified Hardware Landmines
+# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 55 Verified Hardware Landmines
 
 > **MANDATORY FOR ALL CONTRIBUTORS & AI AGENTS:** Read this entire checklist before writing or shipping any Xbox UWP code. Every rule below was verified on real **Xbox Series S / Series X Developer Mode** hardware.
+>
+> Synced from [`youdedend/xbox-uwp-playbook`](https://github.com/youdedend/xbox-uwp-playbook) at commit `87802ee` (recorded in `.xbox_playbook_sha`). The project-specific landmines at the end are this port's own and are not upstream.
 
 ---
 
@@ -56,11 +58,66 @@
 13. **Xbox threading & audio timing:** Pin GPU thread to its own core (SMT sibling idle), guest threads at normal priority, GPU/interrupt threads above normal. For guest sleeps ≥ 2 OS ticks, sleep 1 tick early then yield. Queue Windows APC signals to a dispatcher thread instead of spawning threads in APC.
 14. **Precompile ordering & ubershader caps:** Build largest pipelines first (and on idle GPU core) before gameplay; cap ubershader texgen/dual-src/early-depth permutations on Xbox.
 15. **ATRAC9 & storage hygiene:** Pad split ATRAC9 decode buffers with 16 spare bytes; retry transient USB save writes for up to 2s; auto-discover `D:\DevelopmentFiles` in addition to USB.
-16. **`boost::icl::interval_set::size()` is a cardinality, not an interval count (GR2TOXBOX, `6117c13`):** It is the number of *addresses* the set covers — ~1.1e12 for a console's three guest reservations — so `spans.reserve(reserved.size())` asked the allocator for 17.6 TB and threw `std::bad_alloc` on the first guest mapping, before any module loaded. Count intervals with `iterative_size()`, and prefer a fixed-size array on the address-search path so no count can be mis-used at all. `interval_set` also *merges* reservations that touch, destroying the fact that a commit cannot cross from one host reservation into the next: use `separate_interval_set` when the boundary matters. Two traps in the same container: `interval_bounds::bits()` is an enum (`0` open, `1` left-open/right-closed, `2` right-open, `3` closed), so a right-closed interval's `upper()` names its last address, not one past it; and a `signed char` domain silently treats `0x80` as negative and splits intervals in the wrong order.
-17. **`vma_map.find(addr)` misses inside a VMA (GR2TOXBOX, `6117c13`):** `memory.cpp`'s VMA map is keyed by each VMA's *base*. An address produced by a free-span search is almost never a base, so the exact-key lookup returned `end()` for addresses plainly inside a free VMA, and the search then advanced by one alignment: 327,680 iterations to cross a 5 GiB reservation. Use `FindVMA()` (`std::prev(upper_bound(addr))`) for "which VMA holds this address", and `find()` only when the key really is a base.
-18. **Never block the ApplicationView ASTA thread for seconds (GR2TOXBOX, `6117c13`):** Attaching the D3D12 scene — 185 scene/UI/post PSOs — took 12.1 s → 74.9 s on the Series S while running on the thread that pumps `CoreWindow` and presents. The launcher could not draw *or accept input* for a minute, which reads as a hang rather than a load. Any work that can take longer than a frame belongs on a worker thread, with the frame loop presenting a progress frame (and pumping events) until it finishes. Creating pipelines on a worker is safe — `PipelineCache::GetOrCreate*` takes its own lock — but do not read its map from the presenting thread; publish progress through an atomic.
+16. **NEVER enable `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` / `DXGI_PRESENT_ALLOW_TEARING` on Xbox UWP `CoreWindow` swapchains (`P.T.Xbox` live Series S):** Toggling VSync OFF with tearing triggers instant `0x887A0005` → `0x887A0007` (`DXGI_ERROR_DEVICE_RESET`) on `SraKmd_arden`. Always return `false` from `TearingSupported()` on UWP and toggle VSync solely via `Present(sync_interval, 0)` (`1` vs `0`) without destroying/recreating the swapchain.
+17. **SDL3 WASAPI deadlocks indefinitely on Xbox UWP — use native XAudio2 2.9 (`P.T.Xbox` live Series S):** `WASAPI_ProxyToManagementThread` waits unbounded on `task_complete_sem` even if inner activation waits are bounded. Always route Xbox UWP audio through native **XAudio2 2.9** (`xaudio2.lib`, opens in ~43 ms).
+18. **Whole-console Xbox Series S lockup from uncapped guest threads, `cp-backlog`, & self-blocking watchdogs (`BloodborneXbox` live Series S):** Never expose 100% of logical cores to guest thread pools (`sched_getaffinity` / `SetThreadAffinityMask`). Reserve **2 OS/UI/Watchdog cores** (`Core 0` for `TIME_CRITICAL` lock-free watchdog + separate dead-man switch, `Core 1` for UI/Present), clamp guest threads to `<= 4` cores on Series S, cap `cp-backlog <= 2`, and NEVER call blocking USB `FlushFileBuffers` inside the watchdog thread itself (skip USB mirror during emergency exit).
+19. **WinRT `FolderPicker` is unreliable on Xbox Dev Mode — use a built-in 10-foot USB Folder Browser:** Enumerate `E:\`, `D:\`, and `LocalState` directly with `FindFirstFileExFromAppW` / `CreateFile2FromAppW`, accept **ANY custom folder** chosen by the user (never enforce a rigid hardcoded directory name), and persist the selected path atomically in `LocalState`.
+20. **Device Portal 0-byte / locked log downloads (`DemonSoulsXbox` live Series S):** Always open boot/runtime logs with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` and flush per line so Device Portal can download them cleanly while the app is still running.
+21. **`boost::icl::interval_set::size()` is byte cardinality, NOT interval count (`GR2TOXBOX` live Series S):** Calling `.size()` on a 2 GiB guest region returns `2,147,483,648` and triggers a 14 TB `std::bad_alloc`! Always use `.iterative_size()` or `separate_interval_set` / fixed arrays.
+22. **DRED returns EMPTY (`0 command lists`) on `SraKmd_arden` AND adds 2–5% overhead (`jadyx` live Series X|S):** Keep DRED **OFF** by default (`dred=0`, opt-in only) and maintain your own lightweight 128-entry CPU submit ring (fence, PSO/shader hashes, ops) to diagnose `0x887A0006` (`DXGI_ERROR_DEVICE_HUNG`).
+23. **Destroying D3D12 `Scheduler`/`Renderer` after `0x887A0006` crashes inside `umd12ddi_arden.dll+0x30363` (`jadyx` live Series X|S):** After a GPU hang or `DEVICE_REMOVED`, NEVER run normal D3D12 allocator/command-list destructors — flush logs and `TerminateProcess` cleanly! Also NEVER treat `GetCompletedValue() == UINT64_MAX` as completed retirement.
+24. **`CreateCommittedResource` hitches (`438.7 ms` → `12.4 ms`, 35× faster with Placed Texture Pools) (`jadyx`):** Every `CreateCommittedResource` creates an implicit heap + residency. Use `CreatePlacedResource` inside 64 MiB DEFAULT pools (separating Normal vs RT/DS for Resource Heap Tier 1), collect retired ranges BEFORE growing new heaps, and allocate compact aligned heaps under `>4,600 MiB` memory pressure.
+25. **Lazy RTV/DSV & special SRV creation (`-96.2%` CPU view hitch) (`jadyx`):** Only create RTV/DSV for attachment views (not shader-only views), and lazily materialize 3D-as-2D-array SRVs on first shader use (`68.3 ms` → `2.6 ms` for 724 views).
+26. **Xbox D3D12 Sampler, InputLayout, & Command-List Reset traps (`jadyx` live Series X|S):**
+    - Samplers MUST enforce `MaxLOD >= MinLOD` on Xbox Series.
+    - Unaligned `RGBA8_UNORM` vertex attributes (e.g. offset 14) fail `CreateInputLayout` — split into two `RG8_UNORM` elements (offsets 14 & 16) without repacking buffers.
+    - Graphics & Compute share `SetPipelineState` on a command list; centralize PSO tracking and clear BOTH PSO cache and `SetDescriptorHeaps` after every `CommandList->Reset()`.
+27. **Mesa `spirv_to_dxil` NULL-deref (`spirv_to_dxil+0x403d`) & OOM NULL-deref (`util/ralloc.c`) (`jadyx`):** Mesa unconditionally dereferences `debug_options` and `logger` (always pass zero-initialized structs, NEVER `nullptr`), and under `<100 MiB` RAM headroom (`5045/5120 MiB`) `ralloc` returns `NULL` inside `CompilePipeline` — reclaim retired heaps BEFORE shader compilation!
+28. **Pressing `B` on Xbox controller closes the entire UWP app unless `BackRequested` is handled (`TTT2-UWP`):** On Xbox UWP, `B` fires `SystemNavigationManager::BackRequested` and terminates the app if unhandled. Always register `SystemNavigationManager::GetForCurrentView().BackRequested([](auto&&, auto&& a){ a.Handled(true); })` on startup!
+29. **`GetFinalPathNameByHandle()` returns empty string on Xbox UWP & AppContainer cannot inspect junctions above `LocalState` (`TTT2-UWP`):** Skip reparse-point/attribute checks on ancestor directories above `LOCALAPPDATA` (`Q:\Users\...`), and never rely on `GetFinalPathNameByHandle()` on Xbox.
+30. **4 background shader warm-up workers starve gameplay on Xbox Dev Mode (`TTT2-UWP`):** Dev Mode exposes 4 physical cores / 8 threads; 4 warm-up workers drop games to 30 FPS even when frames are ready. During active gameplay, cap background shader/asset warm-up to **1 thread at `THREAD_PRIORITY_IDLE`**.
+31. **`LocalState` (`Q:`) has limited free space — store large multi-hundred-MB caches on USB (`E:`) (`rpcs3-xbox`):** Put heavy shader/recompiled-code caches on the drive with the most free space (typically the user's USB drive `E:\`) with graceful fallback to `LocalState`.
+32. **5 GB Memory-Pressure Survival Pattern (`Cemu-UWP`):** Under memory pressure: (a) evict cold textures, (b) split large uploads & submit early, (c) retry failed texture allocations after evicting cold textures, (d) throttle concurrent pipeline compiles near the limit, and (e) call `HeapCompact()` on the process heap.
+33. **Reinstalls can reset App Mode (1 GB) vs Game Mode (5 GB) — enable global Dev Home toggle (`Tiramisu` / `rpcs3-xbox`):** Instruct users to turn ON `Settings → Dev Home → "Treat UWP apps as games by default"` once so reinstalled packages never silently revert to the 1 GB App Mode cap!
+34. **Zero-VCLibs Static CRT Option (`TTT2-UWP`) & Native Xbox On-Screen Keyboard (`CoreTextEditContext` + `InputPane`):** Linking with static CRT (`/MT` + `/NODEFAULTLIB` + `WindowsApp.lib`) eliminates the `Microsoft.VCLibs.x64.14.00.appx` activation dependency completely; for text entry, use `CoreTextEditContext` + `InputPane` with an in-app controller keyboard fallback.
+35. **`CoreWindow` ALWAYS lies `1920×1080` at 4K & 200% default UWP scaling breaks input (`PPSSPP`, `microsoft-ui-xaml#9231`):** Call `ApplicationViewScaling::TrySetDisableLayoutScaling(true)` on Xbox (`Windows.Xbox`) and query `HdmiDisplayInformation::GetCurrentDisplayMode()` for true 4K output resolution.
+36. **`WebView2` on Xbox UWP NEVER receives Gamepad API input (`WebView2Feedback#4366`, `Cartridge`):** Any WebView2-based UWP shell must poll `Windows.Gaming.Input.Gamepad` natively in C++ and forward state to JS at 60 Hz.
+37. **Fastmem section aliasing double-counts against Xbox's 5,120 MiB commit limit (`jadyx` live Series X|S):** Full 4 GiB section-aliased fastmem hits `ERROR_NOT_ENOUGH_MEMORY` above ~0.5 GiB DRAM on Series; prefer private demand-commit or clean page-table JIT on Xbox UWP.
+38. **Every tiny `CreateCommittedResource` wastes at least 64 KiB (`jadyx`):** Never allocate thousands of 256 B – 4 KiB buffers/textures as committed resources on Xbox D3D12 — sub-allocate from shared pools/rings or `CreatePlacedResource`.
+39. **Crash-handler re-entrancy & RSP stack-bounds guard (`Cemu-UWP` / `Eden-UWP`):** Guard SEH/VEH crash loggers with an atomic re-entrancy flag and ONLY scan the stack when `RSP` lies within the thread's TEB stack bounds (prevents recursive crash-in-crash that wipes the log).
+40. **Clamp shader precompiler threads to `<= 2` on Xbox (`Dolphin` `XboxUberShaderWorkarounds.cpp`):** Never spawn `hardware_concurrency()` shader compiler threads on Xbox UWP — clamping `MAX_COMPILER_THREADS = 2` prevents overwhelming `SraKmd_arden`.
+41. **Call `IDXGIDevice3::Trim()` AND `IXAudio2::StopEngine()` on `Suspending` (`Resuming` -> `StartEngine()`):** Failing to `Trim()` before completing the PLM `Suspending` deferral causes Xbox OS to terminate the app instead of suspending cleanly; stopping/restarting XAudio2 prevents post-Guide audio glitches/hangs.
+42. **`R11G11B10_FLOAT` HDR target `NaN`/`Inf` bloom corruption (`jadyx`):** Unsanitized `NaN`/`Inf` outputs written to `R11G11B10_FLOAT` HDR targets spread black/white boxes across the entire screen during post-processing — clamp/sanitize shader outputs (`isfinite`).
+43. **D3D12 has zero native `ASTC` support — decode on GPU compute to `BC3` (`jadyx`):** CPU-decoding ASTC to `RGBA8` causes huge frame hitches and 4× VRAM bloat under Xbox's 5,120 MiB ceiling; transcode ASTC on GPU compute straight to `BC3`.
+44. **Never bundle >4 GB inside MSIX (`osslsigncode` limit) & NEVER auto-rescan USB on a 30s timer (`Tiramisu`):** `osslsigncode` fails above 4 GB (keep game dumps on USB/`LocalState`), and background 30s USB rescans freeze the launcher — rescan ONLY on startup or explicit `[X] Rescan`.
+45. **Use `LoadPackagedLibrary(L"...", 0)` for bundled DLLs (`dxil.dll`, `spirv_to_dxil.dll`, `vulkan_dzn.dll`):** Standard desktop `LoadLibraryEx` search paths fail inside Xbox AppContainer; `LoadPackagedLibrary` loads package-root DLLs reliably and passes UWP import audits.
+46. **In-App Canary Heap Guard (`rpcs3-xbox` `uwp_heap_guard.cpp`):** Since Xbox Dev Mode has no Page Heap or reliable debugger, test builds can wrap `operator new/delete` with a 48-byte magic header + 16-byte `0xA5` tail canary to catch heap corruption at the exact culprit's `delete` and write exe-relative stack offsets to `LocalState/heap_guard.log`.
+47. **Live D3D12 Object & UMA Memory Accountant (`rpcs3-xbox` `uwp_d3d12_watch.cpp`):** Because Xbox D3D12 allocations share the 5 GB UMA pool and appear only as anonymous private memory in `VirtualQuery`, instrumenting D3D12 resource/heap/PSO/descriptor/command-allocator creation gives instant leak & VRAM visibility inside the Debug Menu without PIX.
+48. **`GetModuleHandle` is forbidden in UWP — walk `PEB->Ldr->InMemoryOrderModuleList` (`rpcs3-xbox` `uwp_lazyresolve.c`):** For optional runtime lookups of already-loaded DLLs (with `kernelbase.dll` fallback), walking the PEB loader list avoids forbidden desktop imports.
+49. **Zero-PC On-Console GitHub Updater + Phone QR LAN Handoff (`Tiramisu`):** Apps can check GitHub Releases directly on Xbox, download the new `.msix` + `.cer` to `LocalState\update\`, and display a QR code to `http://<xbox-ip>:<port>/update` so phone-only users grab and sideload via Device Portal in seconds.
+50. **sRGB RTV View on `R8G8B8A8_UNORM` `CoreWindow` Backbuffers + `ResizeTarget(0, 0)` Guard (`Tiramisu`):** Flip-model `CoreWindow` swapchains require `UNORM` buffer format, so create a `DXGI_FORMAT_R8G8B8A8_UNORM_SRGB` RTV view when blitting linear-to-sRGB to prevent washed-out gamma; also ignore `ResizeTarget(0, 0)` so zero-sized calls never collapse the viewport.
+51. **Mesa 26.2.5 Dozen (`vulkan_dzn.dll`) Xbox GPU Patch Checklist (`nirally/Vitox`):** Porting Vulkan engines via Mesa Dozen onto `SraKmd_arden` requires explicit handling for four Xbox GPU quirks: 16-bit shader precision, aligned vertex inputs (repack unaligned vertex streams before D3D12 IA), depth-surface handling, and PSO compatibility.
+52. **Offline Stateful D3D12 COM Mock + Automated Log-Signature Triage (`xanstomper/Tiramisu`):** Running a lightweight stateful COM mock on Linux catches D3D12 recording/state bugs in seconds without console access, and matching known crash/stall signatures automatically speeds up phone-to-Xbox log triage.
+53. **Edge-Triggered Controller Debounce on Screen Transitions (`skitzellez/xemu-uwp` `ea117ae`):** Pressing `A` to open a dialog/browser will immediately confirm/close the newly opened screen on Frame 1 unless UI navigation uses strict rising-edge detection (`now && !prev`) and clears latched buttons on every screen transition.
+54. **Non-Overlapping HUD Zones (`nirally/Vitox`):** Pin save/trophy/status notifications to top-left while keeping FPS/RAM/CPU telemetry in top-right so notifications never cover performance stats.
+55. **Explicit HLE Import / NID Gating (`nirally/Vitox`):** Never silently ignore unimplemented guest console imports (PS3/PS4/Vita NIDs) — route through an explicit dispatch table that logs the exact missing symbol and fails cleanly instead of causing silent downstream memory corruption.
 
-## 19. A wait loop must stop on the state that means *finished*
+---
+
+## Project-verified landmines (GR2TOXBOX)
+
+These came from this port's own Series S boots rather than from another team's
+project, so they are recorded here and not upstream. They are numbered `P1`-`P4`
+so they cannot be confused with the playbook's #16-55 above; the commit after each
+one is where the fix landed.
+
+P1. **`boost::icl::interval_set::size()` is a cardinality, not an interval count (GR2TOXBOX, `6117c13`):** It is the number of *addresses* the set covers — ~1.1e12 for a console's three guest reservations — so `spans.reserve(reserved.size())` asked the allocator for 17.6 TB and threw `std::bad_alloc` on the first guest mapping, before any module loaded. Count intervals with `iterative_size()`, and prefer a fixed-size array on the address-search path so no count can be mis-used at all. `interval_set` also *merges* reservations that touch, destroying the fact that a commit cannot cross from one host reservation into the next: use `separate_interval_set` when the boundary matters. Two traps in the same container: `interval_bounds::bits()` is an enum (`0` open, `1` left-open/right-closed, `2` right-open, `3` closed), so a right-closed interval's `upper()` names its last address, not one past it; and a `signed char` domain silently treats `0x80` as negative and splits intervals in the wrong order.
+
+P2. **`vma_map.find(addr)` misses inside a VMA (GR2TOXBOX, `6117c13`):** `memory.cpp`'s VMA map is keyed by each VMA's *base*. An address produced by a free-span search is almost never a base, so the exact-key lookup returned `end()` for addresses plainly inside a free VMA, and the search then advanced by one alignment: 327,680 iterations to cross a 5 GiB reservation. Use `FindVMA()` (`std::prev(upper_bound(addr))`) for "which VMA holds this address", and `find()` only when the key really is a base.
+
+P3. **Never block the ApplicationView ASTA thread for seconds (GR2TOXBOX, `6117c13`):** Attaching the D3D12 scene — 185 scene/UI/post PSOs — took 12.1 s → 74.9 s on the Series S while running on the thread that pumps `CoreWindow` and presents. The launcher could not draw *or accept input* for a minute, which reads as a hang rather than a load. Any work that can take longer than a frame belongs on a worker thread, with the frame loop presenting a progress frame (and pumping events) until it finishes. Creating pipelines on a worker is safe — `PipelineCache::GetOrCreate*` takes its own lock — but do not read its map from the presenting thread; publish progress through an atomic.
+
+P4. **A wait loop must stop on the state that means *finished* (GR2TOXBOX, `59d5a70`):**
 
 The Series S boot hung for five minutes after `scene renderers ready (all pipelines
 created)`. The loop was
@@ -77,11 +134,41 @@ Two rules came out of it. First, a wait condition is written against the state t
 means done, not against the set of states it is safe to still be in; enumerate the
 terminal states and let exactly one (the one the worker is running in) continue.
 Second, that decision belongs in a value a host test can drive
-(`src/graphics/gr2port_d3d12/scene_attach.h`, `scene_attach_test.cpp`), not inline in
-a WinRT file only a console can compile.
+(`src/graphics/gr2port_d3d12/scene_attach.h`, `src/tests/scene_attach_test.cpp`), not
+inline in a WinRT file only a console can compile.
 
 The shape of the log is the diagnostic: `t=74953` then `t=370734`. A gap with no
 breadcrumb in it is indistinguishable from a hang *and* from slow work, which is why
 every step of a handoff across threads now logs one: worker exiting, loop exited,
 worker joined, publish begin/done, and the call into the guest.
 
+## How these rules are enforced here
+
+| Rule | Where it lives | How it is checked without a console |
+| --- | --- | --- |
+| #16 no `ALLOW_TEARING` on `CoreWindow` | `D3D12::CreateDevice` / `CreateSwapchain` (`kConsoleAllowsTearing`, `!core_window`) | `scripts/xbox_preflight_audit.py`, review |
+| #18 reserve the OS/UI cores | `Common::SetCoreReservationEnabled` + `Session::SetLocalState` | `Uwp::Guard::ReservedUiCoreCount` unit test |
+| #20 shared log handles | `Blackbox::Open` (`FILE_SHARE_READ\|WRITE\|DELETE`) | `scripts/xbox_preflight_audit.py` |
+| #22/#23 post-hang exit, fence retirement | `D3D12::HandleDeviceFailure`, `D3D12::WaitForFence` | `Uwp::Guard::FenceRetired` unit test |
+| #24/#31/#32 memory pressure | `Session::PollMemoryPressure`, `D3D12::Allocator::BeginFrame` | `Uwp::Guard::ClassifyPressure` unit test |
+| #28 `B` must not exit the app | `GameView::SetWindow` (`SystemNavigationManager::BackRequested`) | `scripts/xbox_preflight_audit.py` |
+| #30/#40 worker caps | `Uwp::Guard::ShaderWorkerCap` | unit test |
+| #39 crash-handler stack bounds | `Blackbox::OnException` (`CurrentThreadStackBounds` + `StackPointerInBounds`) | `Uwp::Guard::StackPointerInBounds` unit test |
+| #41 trim before the deferral | `Session::NotifySuspending` → `Renderer::TrimForSuspend` → `IDXGIDevice3::Trim` | `scripts/xbox_preflight_audit.py` |
+| #50 zero-size resize | `D3D12::ResizeSwapchain` (`width == 0 \|\| height == 0`) | review |
+| #53 rising-edge input + per-frame consume | `Uwp::Input::Latch`, `PadInput::Consume` | `src/tests/xbox_input_latch_test.cpp` |
+| Safe Mode auto-unlatch | `Uwp::Guard::kSafeModeHealthyWindowMs` (30 s) | `Uwp::Guard::SafeModeWindowElapsed` unit test |
+
+Two of the playbook's rules are *not* applicable to this port yet, and saying so is
+cheaper than pretending otherwise:
+
+- **#31 (put large caches on USB, not in `LocalState`)**: the D3D12 backend keeps no
+  on-disk pipeline or shader cache at all. `PipelineCachePath()` belongs to the Vulkan
+  backend, which `gr2port_d3d12.cmake` replaces, so there is nothing large to relocate
+  yet. When a D3D12 cache is added, it belongs on the drive with the most free space
+  (`EnumerateVolumes` + `Common::UwpFs::DiskFreeSpace` already answer that for the
+  launcher) with a fallback to `LocalState`.
+- **#50 (`ResizeTarget(0, 0)`)**: this port never calls `ResizeTarget`; the swapchain is
+  resized with `ResizeBuffers` from the display plan, and `D3D12::ResizeSwapchain` already
+  refuses a zero width or height. The audit fails any literal `ResizeTarget(0, 0)` so the
+  rule stays true if that changes.

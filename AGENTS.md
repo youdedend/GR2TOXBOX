@@ -32,6 +32,14 @@ If `main` has moved, inspect the diff (`SKILL.md`, `references/`, `templates/`,
 | `scripts/xbox_preflight_audit.py` | `scripts/xbox_preflight_audit.py` |
 | `docs/XBOX_LANDMINES.md` | `docs/XBOX_LANDMINES.md` |
 | `templates/xbox_hardware_tier.h` | `src/uwp/xbox_hardware_tier.h` |
+| `templates/xbox_safe_mode.h` | `src/uwp/xbox_safe_mode.h` (the 30 s healthy window is applied by `Session`) |
+
+The guards that came out of the sync are enforced, not just documented:
+`scripts/xbox_preflight_audit.py` fails a tree without a handled
+`BackRequested`, without `IDXGIDevice3::Trim` on the suspend path, without
+`FILE_SHARE_DELETE` on a log handle, or with a `GetCompletedValue()` comparison
+that does not handle `UINT64_MAX`, and `src/tests/xbox_guardrails_test.cpp`
+pins the arithmetic behind each one.
 
 Then record the new commit in `.xbox_playbook_sha`, re-run the scorecard and the
 host pre-check, and say so in the commit message. A playbook commit that only
@@ -85,6 +93,8 @@ linker, the import audit and the MSIX packaging are exercised.
 | Entry point, app-model suspend/resume | `src/graphics/gr2port_d3d12/uwp/uwp_main.cpp` |
 | Launcher (10-foot UI, discovery, Safe Mode, log server) | `src/graphics/gr2port_d3d12/uwp/uwp_launcher.cpp` |
 | Lifecycle: crash-loop guard, pause, disconnect overlay | `src/uwp/xbox_session.*` |
+| Console guard arithmetic (fence, stack bounds, worker caps, memory bands, Safe Mode window) | `src/uwp/xbox_guardrails.h` |
+| Launcher input latch (strict rising edge, per-frame consume) | `src/uwp/xbox_input_latch.h` |
 | Pad, chords, audio (SDL3 shim) | `src/uwp/sdl3_shim/` |
 | Console boot hand-off | `src/graphics/gr2port_d3d12/uwp/console_boot.h`, `src/GR2port.cpp` |
 | Design tokens and UI rules | `DESIGN.md`, `src/uwp/xbox_ui_theme.h` |

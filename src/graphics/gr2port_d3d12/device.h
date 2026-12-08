@@ -148,7 +148,20 @@ bool ResizeSwapchain(Device& device, u32 width, u32 height);
 bool Present(Device& device, bool vsync);
 
 /// CPU waits until the GPU has finished the timeline value it was handed.
+///
+/// Bounded to 2 s: an unbounded wait on a fence that will never be signalled is a
+/// deadlock the console's watchdog ends for us, and `UINT64_MAX` from a removed
+/// device is *not* a completed wait (landmine #23, `uwp/xbox_guardrails.h`).
 void WaitForFence(Device& device, u64 value);
+
+/// `IDXGIDevice3::Trim()`, called from the PLM `Suspending` handler *before* the
+/// deferral is completed (landmine #41). Cheap and non-blocking; it asks the
+/// driver to drop resident allocations the app is not about to draw.
+///
+/// A no-op when the device does not implement `IDXGIDevice3`, and safe to call
+/// when there is no device at all: suspending before the first frame is a normal
+/// thing for the shell to do to a title that is still starting.
+void TrimForSuspend(Device& device);
 
 /// Signals the timeline fence and records the new value.
 u64 SignalFence(Device& device);

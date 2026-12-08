@@ -12,6 +12,7 @@
 #include <mutex>
 #include <spdlog/sinks/base_sink.h>
 #include "common/scm_rev.h"
+#include "uwp/xbox_guardrails.h"
 #if defined(GR2_XBOX_UWP)
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
@@ -90,8 +91,15 @@ HANDLE Open(const wchar_t* path, DWORD mode) noexcept {
     // No CRT/user-space buffering. NO_BUFFERING is NOT suitable for variable
     // length text (it requires sector-aligned offsets, addresses and sizes).
     params.dwFileFlags = FILE_FLAG_WRITE_THROUGH;
-    return CreateFile2FromAppW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              mode, &params);
+    // Landmine #20: the share mode is what makes a Device Portal download work
+    // *while the app is still running*. With only READ|WRITE the download either
+    // fails outright or returns zero bytes, and the log the player needs is the
+    // one being written right now. DELETE is included because Device Portal's
+    // staging step moves the file it is serving, and a file that cannot be
+    // renamed or deleted cannot be downloaded either.
+    return CreateFile2FromAppW(path, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, mode,
+                              &params);
 }
 bool OpenPair(const wchar_t* root, HANDLE& boot, std::atomic<HANDLE>& crash) noexcept {
     wchar_t path[PathSize]{}, previous[PathSize]{};
@@ -121,6 +129,26 @@ void Remember(const char* text, std::size_t n) noexcept {
         }
         ring[(ring_begin + ring_used++) % RingSize] = text[i];
     }
+}
+/// Landmine #39: the current thread's stack bounds from the TEB, or false when the
+/// platform gives us nothing to check against.
+///
+/// `RtlVirtualUnwind` trusts the frame pointers it is handed. After a stack
+/// overflow, a stack smash, or a fault raised by the logger while it was already
+/// unwinding, `RSP` is not a frame pointer at all and the walk reads whatever the
+/// address happens to contain -- which is how a crash handler produces a *second*
+/// crash and destroys the log it was writing.
+bool CurrentThreadStackBounds(std::uint64_t& base, std::uint64_t& limit) noexcept {
+    base = limit = 0;
+#if defined(_MSC_VER)
+    const auto* teb = NtCurrentTeb();
+    if (teb == nullptr) return false;
+    base = reinterpret_cast<std::uint64_t>(teb->NtTib.StackBase);
+    limit = reinterpret_cast<std::uint64_t>(teb->NtTib.StackLimit);
+    return base != 0 && limit != 0;
+#else
+    return false;
+#endif
 }
 bool Attach(const wchar_t* root) noexcept {
     if (usb_boot != INVALID_HANDLE_VALUE) return true;
@@ -185,8 +213,31 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) noexcept {
     Line crumb; crumb.Text("breadcrumbs frame="); crumb.Dec(frame.load(std::memory_order_relaxed));
     crumb.Text(" pass="); crumb.Dec(pass.load(std::memory_order_relaxed));
     crumb.Text(" pso="); crumb.Hex(pso.load(std::memory_order_relaxed)); CrashLine(crumb);
+    // Only walk a stack that is demonstrably this thread's. The scan is a nicety;
+    // the register dump above is the evidence, and it is already written.
+    std::uint64_t stack_base = 0, stack_limit = 0;
+    const bool have_bounds = CurrentThreadStackBounds(stack_base, stack_limit);
+    const bool rsp_trusted =
+        have_bounds && Gr2Port::Uwp::Guard::StackPointerInBounds(c.Rsp, stack_base, stack_limit);
+    {
+        Line l;
+        l.Text("stack_walk=");
+        if (!have_bounds) {
+            l.Text("skipped no_teb_bounds");
+        } else if (!rsp_trusted) {
+            l.Text("skipped rsp_outside_teb rsp=");
+            l.Hex(c.Rsp);
+            l.Text(" base=");
+            l.Hex(stack_base);
+            l.Text(" limit=");
+            l.Hex(stack_limit);
+        } else {
+            l.Text("trusted");
+        }
+        CrashLine(l);
+    }
     CONTEXT context = c;
-    for (unsigned n = 0; n < 48 && context.Rip; ++n) {
+    for (unsigned n = 0; n < 48 && context.Rip && rsp_trusted; ++n) {
         DWORD64 image = 0;
         const auto fn = RtlLookupFunctionEntry(context.Rip, &image, nullptr);
         Line l; l.Text("frame["); if (n < 10) l.Text("0"); l.Dec(n); l.Text("] rip="); l.Hex(context.Rip);
@@ -207,6 +258,15 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) noexcept {
         } __except (EXCEPTION_EXECUTE_HANDLER) { valid = false; }
 #endif
         if (!valid || context.Rsp <= old_rsp || context.Rip == old_rip) break;
+        // The unwinder moved `RSP` somewhere that is still supposed to be the
+        // stack. If it did not, the next `RtlVirtualUnwind` would be reading a
+        // frame out of arbitrary memory.
+        if (!Gr2Port::Uwp::Guard::StackPointerInBounds(context.Rsp, stack_base, stack_limit)) {
+            Line off; off.Text("stack_walk stopped: frame "); off.Dec(n);
+            off.Text(" rsp="); off.Hex(context.Rsp); off.Text(" left the TEB stack bounds");
+            CrashLine(off);
+            break;
+        }
     }
     crashing.clear(std::memory_order_release);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -304,6 +364,15 @@ void Write(const char* text, std::size_t size, bool flush) noexcept {
         };
         if (size) { emit(prefix.data, prefix.used); emit(text, size); emit("\r\n", 2); }
         else { Raw(local_boot, "", 0, flush); Raw(usb_boot, "", 0, flush); }
+    } catch (...) {}
+}
+void Flush() noexcept {
+    try {
+        std::lock_guard lock(log_mutex);
+        Raw(local_boot, "", 0, true);
+        Raw(usb_boot, "", 0, true);
+        Raw(local_crash.load(std::memory_order_acquire), "", 0, true);
+        Raw(usb_crash.load(std::memory_order_acquire), "", 0, true);
     } catch (...) {}
 }
 void Milestone(const char* text) noexcept { Write(text, std::strlen(text), true); }

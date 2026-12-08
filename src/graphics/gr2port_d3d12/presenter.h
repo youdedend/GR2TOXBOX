@@ -22,6 +22,14 @@ bool Tick();
 void RequestResize();
 void Shutdown();
 
+/// The PLM `Suspending` half of landmine #41: `IDXGIDevice3::Trim()` on the live
+/// device, called *before* the suspend deferral is completed.
+///
+/// Cheap, non-blocking and safe with no device: suspending before the first frame
+/// is something the shell does to a title that is still starting, and a suspend
+/// handler that faults on a null device turns a normal Guide press into a crash.
+void TrimForSuspend();
+
 /// The device's adapter name, which is what the Debug page prints beside "D3D12
 /// adapter". On the console this is the SraKmd UMD's own string (`SraKmd_arden`),
 /// not a marketing name, and it is the one fact that tells a support thread which

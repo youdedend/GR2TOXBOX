@@ -27,6 +27,14 @@ FORBIDDEN_CODE_PATTERNS = [
 
 HLSL_FMA_RE = re.compile(r"\bfma\s*\(")
 
+# Landmine #53: edge state kept in a function-local `static bool was[]` cannot be
+# cleared when a screen changes, which is how one `A` press opens a browser and
+# confirms its first row. The latch belongs in an object a transition can consume
+# (`src/uwp/xbox_input_latch.h`).
+FUNCTION_LOCAL_LATCH_RE = re.compile(r"static\s+bool\s+was\s*\[")
+# Landmine #50: a zero-sized ResizeTarget collapses the viewport on Xbox.
+ZERO_RESIZE_TARGET_RE = re.compile(r"ResizeTarget\s*\(\s*0\s*,\s*0\s*\)")
+
 MANIFEST_TOP_ORDER = ["Identity", "Properties", "Dependencies", "Resources", "Applications", "Capabilities"]
 
 
@@ -69,6 +77,138 @@ def audit_sources(root: Path) -> list[str]:
                             errors.append(f"{rel}:{lineno}: {msg}")
                 if ext in HLSL_EXTS and HLSL_FMA_RE.search(code):
                     errors.append(f"{rel}:{lineno}: Gate C (HLSL SM 6.4): dxc rejects fma(); use mad(a, b, c) or (a * b + c).")
+                if ext in SOURCE_EXTS:
+                    if FUNCTION_LOCAL_LATCH_RE.search(code):
+                        errors.append(f"{rel}:{lineno}: Landmine #53: edge state in a function-local `static bool was[]` cannot be cleared on a screen transition; use Uwp::Input::Latch and consume the frame.")
+                    if ZERO_RESIZE_TARGET_RE.search(code):
+                        errors.append(f"{rel}:{lineno}: Landmine #50: ResizeTarget(0, 0) collapses the viewport on Xbox; guard x/y before resizing.")
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Landmine guards that have to be *present*, not merely un-violated (#16-#41)
+# ---------------------------------------------------------------------------
+# "Never pass ALLOW_TEARING on a CoreWindow swapchain" is not expressible as a
+# grep for the flag: the legitimate code names the flag while proving it is never
+# used. What is checkable is the *shape* of the guard -- the flag only ever
+# appears in a file that also talks about the core window, the suspend handler
+# trims the device, the log is opened with a share mode that lets Device Portal
+# read it, and so on. Each rule below was a shipped failure somewhere.
+GUARD_RULES = [
+    # (label, trigger, requirement, message)
+    (
+        "Landmine #28",
+        re.compile(r"IFrameworkView|CoreApplication::Run"),
+        re.compile(r"BackRequested"),
+        "the UWP entry point never subscribes to SystemNavigationManager::BackRequested; "
+        "the controller's B button then exits the whole app instead of reaching the launcher",
+        "tree",
+    ),
+    (
+        "Landmine #28",
+        re.compile(r"IFrameworkView|CoreApplication::Run"),
+        re.compile(r"Handled\s*\(\s*true\s*\)"),
+        "BackRequested must mark the event Handled(true); without it the shell still closes the app",
+        "tree",
+    ),
+    (
+        "Landmine #41",
+        re.compile(r"GetDeferral\s*\("),
+        re.compile(r"IDXGIDevice3|TrimForSuspend"),
+        "the PLM Suspending handler completes its deferral without trimming the device; "
+        "Xbox then reclaims the residency set the hard way and terminates the title",
+        "tree",
+    ),
+    (
+        "Landmine #16",
+        re.compile(r"DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING"),
+        re.compile(r"core_window"),
+        "a swapchain carrying ALLOW_TEARING must prove it is not a CoreWindow one (landmine #16)",
+        "file",
+    ),
+    (
+        "Landmine #22/#23",
+        re.compile(r"GetCompletedValue\s*\("),
+        re.compile(r"UINT64_MAX|FenceRetired|FenceReportsRemovedDevice"),
+        "GetCompletedValue() is compared without handling UINT64_MAX; a removed device reports it and "
+        "the wait then reads as finished",
+        "file",
+    ),
+    (
+        "Landmine #39",
+        re.compile(r"RtlVirtualUnwind"),
+        re.compile(r"StackPointerInBounds"),
+        "the crash handler walks the stack without validating RSP against the TEB bounds",
+        "file",
+    ),
+    (
+        "Landmine #30/#40",
+        re.compile(r"ShaderWorkerCap|shader worker|MAX_COMPILER_THREADS"),
+        re.compile(r"ShaderWorkerCap|MAX_COMPILER_THREADS"),
+        "shader workers are sized without a console cap; hardware_concurrency() starves a 4c dev kit",
+        "file",
+    ),
+]
+
+
+# Directories whose contents are not shipped code: the CI stub SDKs mirror the
+# platform's spellings on purpose (a stub for a constant has to carry the real
+# value), and the tests name the anti-patterns they exist to catch.
+GUARD_SKIP_PARTS = {"tools", "tests", "stubs"}
+
+
+def audit_console_guards(root: Path) -> list[str]:
+    """Checks the landmine guards that must exist in the tree, not just be absent."""
+    errors: list[str] = []
+    texts: dict[Path, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for fname in filenames:
+            fpath = Path(dirpath) / fname
+            if fpath.suffix.lower() not in SOURCE_EXTS:
+                continue
+            rel_parts = set(fpath.relative_to(root).parts)
+            if rel_parts & GUARD_SKIP_PARTS:
+                continue
+            try:
+                texts[fpath] = fpath.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+
+    for label, trigger, requirement, message, scope in GUARD_RULES:
+        owners = [p for p in sorted(texts) if trigger.search(texts[p])]
+        if not owners:
+            continue
+        if scope == "tree":
+            # "The app handles the back button at all" is a property of the app,
+            # not of the file that happens to mention IFrameworkView: the suspend
+            # handler calls into the session, and the trim lives in the session.
+            if any(requirement.search(text) for text in texts.values()):
+                continue
+            listed = ", ".join(str(p.relative_to(root)).replace(os.sep, "/") for p in owners)
+            errors.append(f"{listed}: {label}: {message}")
+            continue
+        # Per file, not per tree: one translation unit satisfying the rule says
+        # nothing about the next one, and the per-tree version of this check
+        # passed while two callers of GetCompletedValue() ignored UINT64_MAX.
+        for path in owners:
+            if requirement.search(texts[path]):
+                continue
+            rel = str(path.relative_to(root)).replace(os.sep, "/")
+            errors.append(f"{rel}: {label}: {message}")
+
+    # Landmine #20: any handle the app writes a log through has to be shareable, or
+    # a Device Portal download of a running title's log returns zero bytes. The
+    # trigger is the open itself (FILE_APPEND_DATA), not a mention of the filename:
+    # the launcher's log viewer prints the path without ever opening it.
+    for path, text in texts.items():
+        if "FILE_APPEND_DATA" not in text or "FILE_SHARE_DELETE" in text:
+            continue
+        rel = str(path.relative_to(root)).replace(os.sep, "/")
+        errors.append(
+            f"{rel}: Landmine #20: a log file is opened without FILE_SHARE_DELETE; "
+            "Device Portal then cannot download it while the app is running"
+        )
     return errors
 
 
@@ -173,17 +313,35 @@ def compute_scorecard(root: Path) -> None:
         ("AAA", "Crash-loop Safe Mode (boot_guard.flag)", re.compile(r"boot_guard\.flag|BootGuard")),
         ("AAA", "Atomic save writer (MoveFileExW / .bak / Crc32)", re.compile(r"WriteFileAtomicUwp|MOVEFILE_REPLACE_EXISTING")),
         ("AAA", "Game-adaptive UI DESIGN.md / ThemeTokens", re.compile(r"ThemeTokens|DESIGN\.md")),
+        ("#28", "B button cannot exit: SystemNavigationManager::BackRequested handled", re.compile(r"BackRequested")),
+        ("#41", "PLM suspend trims the device (IDXGIDevice3::Trim before the deferral)", re.compile(r"IDXGIDevice3|TrimForSuspend")),
+        ("#20", "Logs opened with FILE_SHARE_DELETE for Device Portal", re.compile(r"FILE_SHARE_DELETE")),
+        ("#23", "Fence retirement rejects UINT64_MAX (Guard::FenceRetired)", re.compile(r"FenceRetired|FenceReportsRemovedDevice")),
+        ("#39", "Crash handler validates RSP against the TEB stack bounds", re.compile(r"StackPointerInBounds")),
+        ("#53", "Rising-edge input latch consumed per screen transition", re.compile(r"Input::Latch|Consume\(\)")),
+        ("#24", "5,120 MiB memory-pressure bands and heap compaction", re.compile(r"HeapCompact|ClassifyPressure")),
+        ("#18", "OS/UI core reservation for the guest and workers", re.compile(r"SetCoreReservationEnabled|ReservedUiCoreCount")),
         ("Docs", "docs/XBOX_LANDMINES.md present", re.compile(r"XBOX_LANDMINES\.md")),
     ]
     found = [False] * len(checks)
+    # Indices by label, not by position: the negative indices this used to use
+    # silently pointed at a different check the moment a row was appended.
+    def index_of(fragment: str) -> int:
+        for i, (_, label, _) in enumerate(checks):
+            if fragment in label:
+                return i
+        return -1
+
+    landmines_row = index_of("XBOX_LANDMINES.md present")
+    design_row = index_of("Game-adaptive UI")
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fname in filenames:
             fpath = Path(dirpath) / fname
-            if fname == "XBOX_LANDMINES.md":
-                found[-1] = True
-            if fname == "DESIGN.md":
-                found[-2] = True
+            if fname == "XBOX_LANDMINES.md" and landmines_row >= 0:
+                found[landmines_row] = True
+            if fname == "DESIGN.md" and design_row >= 0:
+                found[design_row] = True
             if fpath.suffix.lower() not in SOURCE_EXTS and fpath.suffix.lower() not in {".yml", ".yaml", ".ps1", ".md"}:
                 continue
             try:
@@ -214,6 +372,7 @@ def main() -> int:
     all_errors: list[str] = []
     if scan_root:
         all_errors.extend(audit_sources(scan_root))
+        all_errors.extend(audit_console_guards(scan_root))
     if args.manifest:
         all_errors.extend(audit_manifest(args.manifest))
     if args.dumpbin:

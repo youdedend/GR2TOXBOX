@@ -106,6 +106,41 @@ public:
     void SetWindow(const winrt::Windows::UI::Core::CoreWindow& window) {
         Gr2Port::Blackbox::Milestone("UWP GameView::SetWindow entered");
         window_ = window;
+
+        // Landmine #28: on Xbox UWP the controller's B button is not an input --
+        // it is `SystemNavigationManager::BackRequested`, and an app that does not
+        // handle it is *closed* by the shell. The launcher's own B handling was
+        // therefore never reached: pressing B on the Home screen exited the title,
+        // which reads as a crash and, with the boot guard armed mid-boot, would
+        // arm Safe Mode on the next launch.
+        //
+        // Marking the event handled is the whole fix. It is registered on the
+        // window's thread (this runs from IFrameworkView::SetWindow, i.e. the ASTA
+        // thread that owns the CoreWindow), because GetForCurrentView() resolves
+        // against the calling thread's view and returns null on any other.
+        //
+        // Guarded separately: an OS build without the navigation manager must
+        // still boot with a window and a swapchain.
+        try {
+            const auto navigation = winrt::Windows::UI::Core::SystemNavigationManager::GetForCurrentView();
+            if (navigation) {
+                back_revoked_ = navigation.BackRequested({this, &GameView::OnBackRequested});
+                back_registered_ = true;
+                Gr2Port::Blackbox::Milestone(
+                    "UWP GameView::SetWindow registered SystemNavigationManager::BackRequested");
+            } else {
+                Gr2Port::Blackbox::Milestone(
+                    "UWP GameView::SetWindow has no SystemNavigationManager for this view");
+            }
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::SetWindow::BackRequested(non-fatal)", e);
+        } catch (const std::exception& e) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::BackRequested(non-fatal)",
+                                               e.what());
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::SetWindow::BackRequested(non-fatal)",
+                                               "unknown exception");
+        }
         // On some Windows.Xbox OS builds PointerCursor(nullptr) throws because no
         // desktop mouse cursor resource exists; never abort boot on cursor hide.
         try {
@@ -183,6 +218,23 @@ public:
     void Uninitialize() {
         Gr2Port::Blackbox::Milestone("UWP GameView::Uninitialize entered");
         try {
+            // Drop the navigation subscription before the view is destroyed. The
+            // shell owns the navigation manager, so a handler left registered is a
+            // call into freed memory on the next B press -- during teardown, which
+            // is exactly when the log would be least able to explain it.
+            if (back_registered_) {
+                back_registered_ = false;
+                try {
+                    const auto navigation =
+                        winrt::Windows::UI::Core::SystemNavigationManager::GetForCurrentView();
+                    if (navigation) {
+                        navigation.BackRequested(back_revoked_);
+                    }
+                } catch (...) {
+                    Gr2Port::Blackbox::Milestone(
+                        "UWP GameView::Uninitialize could not drop BackRequested");
+                }
+            }
             Gr2Port::Uwp::Shutdown();
             window_ = nullptr;
             Gr2Port::Blackbox::Milestone("UWP GameView::Uninitialize complete");
@@ -216,6 +268,24 @@ private:
             Gr2Port::Blackbox::RecordException("GameView::OnSuspending", e.what());
         } catch (...) {
             Gr2Port::Blackbox::RecordException("GameView::OnSuspending", "unknown exception");
+        }
+    }
+
+    /// The console's back button, which is not an input (landmine #28).
+    ///
+    /// Every launcher screen draws its own "B goes back" affordance, and the game
+    /// maps B itself; the shell's back request is never what the player meant, so
+    /// it is always consumed. An unhandled one closes the whole app.
+    void OnBackRequested(const winrt::Windows::Foundation::IInspectable&,
+                         const winrt::Windows::UI::Core::BackRequestedEventArgs& args) {
+        try {
+            args.Handled(true);
+            Gr2Port::Blackbox::Milestone(
+                "app model BackRequested: handled, so B cannot exit the app");
+        } catch (const winrt::hresult_error& e) {
+            LogWinrtError("GameView::OnBackRequested", e);
+        } catch (...) {
+            Gr2Port::Blackbox::RecordException("GameView::OnBackRequested", "unknown exception");
         }
     }
 
@@ -267,6 +337,10 @@ private:
     }
 
     winrt::Windows::UI::Core::CoreWindow window_{nullptr};
+    /// The `BackRequested` subscription, kept so `Uninitialize` can drop it: the
+    /// navigation manager outlives the view and holds this handler.
+    winrt::Windows::Foundation::event_token back_revoked_{};
+    bool back_registered_ = false;
 };
 
 /// The view's factory: the app model asks for one of these and then for a view.
