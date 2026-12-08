@@ -668,6 +668,54 @@ inline void Pop(Navigator& nav) noexcept {
 
 /// The hint bar for a screen. Returned as a view so the caller cannot mutate the
 /// table and the strings are compile-time constants.
+/// Which real controller button a hint's glyph names, or `None` for a glyph that
+/// is not a button (`MENU`/`VIEW` are, but a future keyboard hint would not be).
+///
+/// The hint tables already spell the button in `Hint::glyph`; this turns that
+/// string into something the draw code can look up in the loaded icon set. Keeping
+/// the mapping here means the string a page compares against and the picture it
+/// draws cannot drift apart, and it keeps the icon choice out of the model -- which
+/// must stay ImGui-free (`launcher_model.h` has no texture types on purpose).
+enum class PadGlyph {
+    None,
+    A,
+    B,
+    X,
+    Y,
+    LeftBumper,
+    RightBumper,
+    Dpad,
+    View,
+    Menu,
+};
+
+[[nodiscard]] inline PadGlyph GlyphFor(const char* glyph) noexcept {
+    if (glyph == nullptr) {
+        return PadGlyph::None;
+    }
+    // Compared as a whole string, not by first character: "LB" and "B" differ only
+    // in length, and a prefix test would answer B for LB.
+    const std::string_view g{glyph};
+    if (g == "A") return PadGlyph::A;
+    if (g == "B") return PadGlyph::B;
+    if (g == "X") return PadGlyph::X;
+    if (g == "Y") return PadGlyph::Y;
+    if (g == "LB") return PadGlyph::LeftBumper;
+    if (g == "RB") return PadGlyph::RightBumper;
+    if (g == "DPAD") return PadGlyph::Dpad;
+    if (g == "VIEW") return PadGlyph::View;
+    if (g == "MENU") return PadGlyph::Menu;
+    return PadGlyph::None;
+}
+
+/// The nine icon files, in the order `uwp/Assets/icons/` ships them. Indexed by
+/// `static_cast<int>(PadGlyph) - 1`, so this order is the enum's order.
+inline constexpr const char* kGlyphIconFiles[] = {
+    "xbox_a.png", "xbox_b.png", "xbox_x.png",   "xbox_y.png",  "xbox_lb.png",
+    "xbox_rb.png", "xbox_dpad.png", "xbox_view.png", "xbox_menu.png",
+};
+inline constexpr int kGlyphIconCount = static_cast<int>(std::size(kGlyphIconFiles));
+
 struct HintSet {
     const Hint* hints = nullptr;
     int count = 0;

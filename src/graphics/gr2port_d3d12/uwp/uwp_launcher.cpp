@@ -364,6 +364,43 @@ KeyArt LoadPackagedArt() {
     return art;
 }
 
+/// The nine Xbox button sprites, decoded once from `Assets/icons/` beside the
+/// executable's install location.
+///
+/// Kept in a struct rather than free globals so the texture objects outlive every
+/// frame that draws them; `RefCountedTexture` releases on destruction, and the
+/// pointer the draw list holds is the address of the cache entry, not a copy.
+struct PadGlyphIcons {
+    ImGui::RefCountedTexture textures[Launcher::kGlyphIconCount];
+};
+
+PadGlyphIcons LoadPadGlyphIcons() {
+    PadGlyphIcons icons;
+    try {
+        const auto installed =
+            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
+        const std::filesystem::path dir{installed.Path().c_str()};
+        int loaded = 0;
+        for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
+            auto texture = ImGui::RefCountedTexture::DecodePngFile(
+                dir / "Assets" / "icons" / Launcher::kGlyphIconFiles[i]);
+            if (texture.GetTexture().im_id != nullptr) {
+                icons.textures[i] = std::move(texture);
+                ++loaded;
+            }
+        }
+        char note[96];
+        std::snprintf(note, sizeof(note), "launcher icons: %d of %d Xbox button sprites decoded",
+                      loaded, Launcher::kGlyphIconCount);
+        Blackbox::Milestone(note);
+    } catch (...) {
+        // Outside a package there is no install location. Every draw site falls
+        // back to the drawn badge, so a failure here costs the pictures, not the UI.
+        Blackbox::Milestone("launcher icons: not packaged; hint glyphs use the drawn fallback");
+    }
+    return icons;
+}
+
 KeyArt LoadKeyArt() {
     KeyArt art;
     for (auto& bytes : GameCheck::Files("sce_sys/pic1.png")) {
@@ -679,6 +716,7 @@ struct SessionState {
     /// The decoded key art. Lives for the session, because decoding a 1 MiB PNG
     /// on every frame is not something a menu may do.
     KeyArt art{};
+    PadGlyphIcons glyph_icons{};
 
     xbox::net::WifiLogServer log_server;
     bool log_server_running = false;
@@ -765,6 +803,14 @@ struct SessionState {
             }
         }
         ApplyKeyArt();
+        if (glyph_icons.textures[0].GetTexture().im_id == nullptr) {
+            glyph_icons = LoadPadGlyphIcons();
+        }
+        for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
+            const auto image = glyph_icons.textures[i].GetTexture();
+            model.pad_glyphs[i].id =
+                image.im_id == nullptr ? nullptr : static_cast<void*>(image.im_id);
+        }
     }
 
     void ApplyKeyArt() {

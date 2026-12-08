@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <array>
 #include <vector>
 
 #include <imgui.h>
@@ -74,6 +75,46 @@ Texture g_blank;
 // with the build that ships.
 std::unique_ptr<Texture> g_backdrop;
 ImTextureID g_backdrop_id = nullptr;
+
+// The nine Xbox button sprites. Decoded once and kept for the process, exactly as
+// the console's texture cache keeps them. `LoadPadGlyphs` fills the model's
+// registry with these addresses.
+std::array<std::unique_ptr<Texture>, Gr2Port::Uwp::Launcher::kGlyphIconCount> g_pad_glyphs;
+int g_pad_glyph_count = 0;
+
+int LoadPadGlyphs(const char* dir, FILE* report) {
+    using namespace Gr2Port::Uwp::Launcher;
+    int loaded = 0;
+    for (int i = 0; i < kGlyphIconCount; ++i) {
+        const std::string path = std::string(dir) + "/" + kGlyphIconFiles[i];
+        int w = 0, h = 0, n = 0;
+        unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
+        if (px == nullptr) {
+            // One missing sprite degrades to the drawn badge for that button only;
+            // the hint bar keeps its layout because the fallback is the same size.
+            std::fprintf(report, "launcher_preview: missing %s\n", path.c_str());
+            continue;
+        }
+        auto tex = std::make_unique<Texture>();
+        tex->w = w;
+        tex->h = h;
+        tex->rgba.assign(px, px + static_cast<std::size_t>(w) * h * 4);
+        stbi_image_free(px);
+        g_pad_glyphs[static_cast<std::size_t>(i)] = std::move(tex);
+        ++loaded;
+    }
+    g_pad_glyph_count = loaded;
+    return loaded;
+}
+
+void ApplyPadGlyphs(Gr2Port::Uwp::Launcher::UiModel& model) {
+    for (int i = 0; i < Gr2Port::Uwp::Launcher::kGlyphIconCount; ++i) {
+        model.pad_glyphs[i].id =
+            g_pad_glyphs[static_cast<std::size_t>(i)]
+                ? reinterpret_cast<ImTextureID>(g_pad_glyphs[static_cast<std::size_t>(i)].get())
+                : nullptr;
+    }
+}
 
 bool LoadBackdrop(const char* path, FILE* report) {
     int w = 0, h = 0, n = 0;
@@ -446,6 +487,7 @@ bool RenderPage(const char* out_dir, const char* file, const UiModel& model_in, 
     // backdrop when there is no dump. The preview mirrors that with the file
     // tools/art/make_uwp_assets.py wrote, so the two show the same page.
     UiModel model = model_in;
+    ApplyPadGlyphs(model);
     if (g_backdrop_id != nullptr && !model.key_art.Valid()) {
         model.key_art.id = g_backdrop_id;
         model.key_art.width = g_backdrop->w;
@@ -538,6 +580,15 @@ int main(int argc, char** argv) {
         !LoadBackdrop("../src/graphics/gr2port_d3d12/uwp/default_backdrop.png", stderr)) {
         std::fprintf(stderr, "launcher_preview: default backdrop not found; run "
                              "tools/art/make_uwp_assets.py first\n");
+    }
+    if (LoadPadGlyphs("uwp/Assets/icons", stderr) != Gr2Port::Uwp::Launcher::kGlyphIconCount) {
+        if (LoadPadGlyphs("../uwp/Assets/icons", stderr) !=
+            Gr2Port::Uwp::Launcher::kGlyphIconCount) {
+            std::fprintf(stderr, "launcher_preview: pad glyphs not found; hint bars will use the "
+                                 "drawn fallback\n");
+        }
+    } else {
+        std::printf("launcher_preview: %d Xbox button sprites loaded\n", g_pad_glyph_count);
     }
     std::printf("launcher_preview: rendering 18 pages at 1920x1080\n");
 

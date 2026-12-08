@@ -153,6 +153,22 @@ struct UiModel {
         int height = 0;
         [[nodiscard]] bool Valid() const noexcept { return id != nullptr && width > 0; }
     } key_art{};
+
+    /// The real Xbox button icons, in `Launcher::kGlyphIconFiles` order.
+    ///
+    /// The hint bar used to draw a coloured circle with a letter typed in it. That
+    /// reads as "a button" but not as *this* controller: it cannot show LB, RB or
+    /// the D-pad at all, and it invented its own colours instead of the controller's
+    /// green A / red B / blue X / amber Y. These are the actual sprites.
+    ///
+    /// An entry stays null when the package's icon is missing, and every draw site
+    /// falls back to the circle rather than leaving a gap -- a missing PNG must not
+    /// turn the hint bar into a row of blank space.
+    struct PadGlyphView {
+        void* id = nullptr;
+        [[nodiscard]] bool Valid() const noexcept { return id != nullptr; }
+    };
+    PadGlyphView pad_glyphs[Launcher::kGlyphIconCount]{};
 };
 
 // ---------------------------------------------------------------------------

@@ -247,7 +247,55 @@ inline void DrawHeader(ImFont* hero, ImFont* body, ImFont* hint, const UiModel& 
 
 /// The one bottom hint bar. Badges are drawn with the Xbox pad's own colours;
 /// the labels are 22 px on the canvas, which is ~2.2 cm tall on a 65" TV at 3 m.
-inline void DrawHintBar(ImFont* hint, const Hint* hints, int count) {
+/// Draws one controller button: the shipped Xbox sprite when it is loaded, the
+/// old coloured pill when it is not.
+///
+/// Both paths occupy the same square so a page's layout does not shift depending
+/// on whether a PNG decoded -- the fallback is there for a missing file, not for a
+/// missing feature, and it must not be able to move the text that follows it.
+inline void DrawPadGlyph(ImDrawList* d, const UiModel& model, const char* glyph, ImVec2 centre,
+                         float size, float width = 0.0f) {
+    if (width <= 0.0f) {
+        width = size;
+    }
+    const auto& t = Theme::GravityRush;
+    const PadGlyph pad = GlyphFor(glyph);
+    const int index = static_cast<int>(pad) - 1;
+    if (pad != PadGlyph::None && index >= 0 && index < Launcher::kGlyphIconCount &&
+        model.pad_glyphs[index].Valid()) {
+        d->AddImage(reinterpret_cast<ImTextureID>(model.pad_glyphs[index].id),
+                    ImVec2(centre.x - width * 0.5f, centre.y - size * 0.5f),
+                    ImVec2(centre.x + width * 0.5f, centre.y + size * 0.5f));
+        return;
+    }
+    // Fallback: the original drawn badge. Colour-coded for the four face buttons so
+    // a missing sprite still reads as A/B/X/Y, and a word pill for LB/RB/MENU/VIEW.
+    ImVec4 badge = Theme::kGlyphSystem;
+    const std::string_view g{glyph};
+    if (g == "A") badge = Theme::kGlyphA;
+    if (g == "B") badge = Theme::kGlyphB;
+    if (g == "X") badge = Theme::kGlyphX;
+    if (g == "Y") badge = Theme::kGlyphY;
+    const ImVec2 box(centre.x - size * 0.5f, centre.y - size * 0.5f);
+    if (g.size() > 1) {
+        const float w = size * 2.5f;
+        const ImVec2 pill(centre.x - w * 0.5f, box.y);
+        d->AddRectFilled(pill, ImVec2(pill.x + w, pill.y + size), Col(badge), size * 0.5f);
+        const ImVec2 gs = ImGui::CalcTextSize(glyph);
+        d->AddText(ImVec2(pill.x + (w - gs.x) * 0.5f, pill.y + (size - gs.y) * 0.5f),
+                   Col(Hex(0x0A0D18)), glyph);
+    } else {
+        d->AddCircleFilled(centre, size * 0.5f, Col(badge), 32);
+        const ImVec2 gs = ImGui::CalcTextSize(glyph);
+        d->AddText(ImVec2(centre.x - gs.x * 0.5f, centre.y - gs.y * 0.5f), Col(Hex(0x0A0D18)),
+                   glyph);
+    }
+}
+
+/// Draws one hint row. `model` supplies the button sprites; without them each
+/// glyph falls back to a drawn badge, so this is safe on a page built with a bare
+/// `UiModel{}`.
+inline void DrawHintBar(ImFont* hint, const Hint* hints, int count, const UiModel& model) {
     if (hints == nullptr || count <= 0) {
         return;
     }
@@ -269,24 +317,18 @@ inline void DrawHintBar(ImFont* hint, const Hint* hints, int count) {
     for (int i = 0; i < count; ++i) {
         const Hint& h = hints[i];
         const bool word = h.glyph[1] != '\0';
-        const float w = word ? badge_h * 2.5f : badge_h;
-        ImVec4 badge = Theme::kGlyphSystem;
-        const char g = h.glyph[0];
-        if (!word) {
-            if (g == 'A') badge = Theme::kGlyphA;
-            if (g == 'B') badge = Theme::kGlyphB;
-            if (g == 'X') badge = Theme::kGlyphX;
-            if (g == 'Y') badge = Theme::kGlyphY;
-        }
-        const ImVec2 bmin(x, cy - badge_h * 0.5f);
-        if (word) {
-            d->AddRectFilled(bmin, ImVec2(bmin.x + w, bmin.y + badge_h), Col(badge), badge_h * 0.5f);
-        } else {
-            d->AddCircleFilled(ImVec2(bmin.x + badge_h * 0.5f, cy), badge_h * 0.5f, Col(badge), 32);
-        }
-        const ImVec2 gs = ImGui::CalcTextSize(h.glyph);
-        d->AddText(ImVec2(bmin.x + (w - gs.x) * 0.5f, bmin.y + (badge_h - gs.y) * 0.5f),
-                   Col(Hex(0x0A0D18)), h.glyph);
+        // The sprite is square; a word pill is wider and shorter. Reserve whichever
+        // this hint needs so the labels still line up down the bar.
+        const PadGlyph pad = GlyphFor(h.glyph);
+        const bool sprite = pad != PadGlyph::None &&
+                            model.pad_glyphs[static_cast<int>(pad) - 1].Valid();
+        // Face buttons are square; the face of a bumper or the Options/View key is
+        // wider than it is tall. Drawing every sprite into a 34 px square squeezed
+        // MENU's three bars and VIEW's two squares until both read as circles, so a
+        // word glyph gets more width and the same height.
+        const bool wide = word && sprite;
+        const float w = wide ? badge_h * 1.45f : (word ? badge_h * 2.5f : badge_h);
+        DrawPadGlyph(d, model, h.glyph, ImVec2(x + w * 0.5f, cy), badge_h, w);
         x += w + 12.0f;
         d->AddText(ImVec2(x, cy - ImGui::GetTextLineHeight() * 0.5f), Col(t.text_primary), h.label);
         x += ImGui::CalcTextSize(h.label).x + 38.0f;
@@ -335,8 +377,8 @@ inline void BeginPage(ImGuiIO& io, ImVec2 size, const UiModel::KeyArtView& art =
                      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground);
 }
 
-inline void EndPage(ImFont* hint, const HintSet& hints) {
-    DrawHintBar(hint, hints.hints, hints.count);
+inline void EndPage(ImFont* hint, const HintSet& hints, const UiModel& model) {
+    DrawHintBar(hint, hints.hints, hints.count, model);
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
@@ -634,21 +676,42 @@ inline void DrawHome(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* bo
     const ImVec2 i_max(right_x + right_w, Layout::kContentBottom);
     Card(d, i_min, i_max, WithAlpha(Hex(0x0A0E20), 0.80f), WithAlpha(t.border, 0.6f),
          WithAlpha(t.accent, 0.0f), /*accent_spine=*/false, 14.0f);
+    // The shortcut card uses the same sprites as the hint bar. Typing "MENU" and
+    // "VIEW" here while the bar below drew them as pictures was the sort of
+    // inconsistency that reads as two different UIs on one screen.
     ImGui::PushFont(hint, 19.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, t.text_muted);
-    ImGui::SetCursorScreenPos(ImVec2(i_min.x + 24.0f, i_min.y + 14.0f));
-    ImGui::TextUnformatted("MENU opens Options    -    VIEW opens Debug");
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    ImGui::PushFont(hint, 19.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, WithAlpha(t.accent, 0.9f));
-    ImGui::SetCursorScreenPos(ImVec2(i_min.x + 24.0f, i_min.y + 46.0f));
-    ImGui::TextUnformatted("LB + RB + VIEW opens Debug from any screen");
-    ImGui::PopStyleColor();
+    float cy1 = i_min.y + 18.0f;
+    float cx1 = i_min.x + 24.0f;
+    DrawPadGlyph(d, model, "MENU", ImVec2(cx1 + 15.0f, cy1), 24.0f, 30.0f);
+    cx1 += 42.0f;
+    d->AddText(ImVec2(cx1, cy1 - ImGui::GetTextLineHeight() * 0.5f), Col(t.text_muted),
+               "opens Options");
+    cx1 += ImGui::CalcTextSize("opens Options").x + 26.0f;
+    DrawPadGlyph(d, model, "VIEW", ImVec2(cx1 + 15.0f, cy1), 24.0f, 30.0f);
+    cx1 += 42.0f;
+    d->AddText(ImVec2(cx1, cy1 - ImGui::GetTextLineHeight() * 0.5f), Col(t.text_muted),
+               "opens Debug");
+
+    float cy2 = i_min.y + 52.0f;
+    float cx2 = i_min.x + 24.0f;
+    DrawPadGlyph(d, model, "LB", ImVec2(cx2 + 15.0f, cy2), 24.0f, 32.0f);
+    cx2 += 40.0f;
+    d->AddText(ImVec2(cx2, cy2 - ImGui::GetTextLineHeight() * 0.5f), Col(WithAlpha(t.accent, 0.9f)),
+               "+");
+    cx2 += ImGui::CalcTextSize("+").x + 8.0f;
+    DrawPadGlyph(d, model, "RB", ImVec2(cx2 + 15.0f, cy2), 24.0f, 32.0f);
+    cx2 += 40.0f;
+    d->AddText(ImVec2(cx2, cy2 - ImGui::GetTextLineHeight() * 0.5f), Col(WithAlpha(t.accent, 0.9f)),
+               "+");
+    cx2 += ImGui::CalcTextSize("+").x + 8.0f;
+    DrawPadGlyph(d, model, "VIEW", ImVec2(cx2 + 15.0f, cy2), 24.0f, 30.0f);
+    cx2 += 42.0f;
+    d->AddText(ImVec2(cx2, cy2 - ImGui::GetTextLineHeight() * 0.5f), Col(WithAlpha(t.accent, 0.9f)),
+               "opens Debug from any screen");
     ImGui::PopFont();
 
     (void)title;
-    EndPage(hint, HintsFor(Screen::Home));
+    EndPage(hint, HintsFor(Screen::Home), model);
 }
 
 // ---------------------------------------------------------------------------
@@ -858,16 +921,24 @@ inline void DrawUsbBrowser(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFo
         d->AddRectFilled(c_min, c_max,
                          Col(WithAlpha(ready ? t.success : t.accent, ready ? 0.22f : 0.12f)), 14.0f);
         d->AddRect(c_min, c_max, Col(WithAlpha(ready ? t.success : t.accent, 0.85f)), 14.0f, 0, 2.0f);
+        // The confirm row draws the real Y sprite, like the hint bar below it. A
+        // typed "Y" here while the bar below showed the button was the same
+        // inconsistency the Home card had.
         ImGui::PushFont(body, 23.0f);
-        const char* text = ready ? "Y  -  Use this folder" : "Y  -  Use this folder anyway";
-        const ImVec2 ts = ImGui::CalcTextSize(text);
-        d->AddText(ImVec2(c_min.x + (c_max.x - c_min.x - ts.x) * 0.5f,
-                          c_min.y + (c_max.y - c_min.y - ts.y) * 0.5f),
-                   Col(ready ? t.text_primary : t.text_muted), text);
+        const char* label = ready ? "Use this folder" : "Use this folder anyway";
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        constexpr float kGlyphSize = 30.0f;
+        constexpr float kGlyphGap = 14.0f;
+        const float total = kGlyphSize + kGlyphGap + ts.x;
+        const float start_x = c_min.x + (c_max.x - c_min.x - total) * 0.5f;
+        const float mid_y = c_min.y + (c_max.y - c_min.y) * 0.5f;
+        DrawPadGlyph(d, model, "Y", ImVec2(start_x + kGlyphSize * 0.5f, mid_y), kGlyphSize);
+        d->AddText(ImVec2(start_x + kGlyphSize + kGlyphGap, mid_y - ts.y * 0.5f),
+                   Col(ready ? t.text_primary : t.text_muted), label);
         ImGui::PopFont();
     }
 
-    EndPage(hint, HintsFor(Screen::UsbBrowser));
+    EndPage(hint, HintsFor(Screen::UsbBrowser), model);
 }
 
 // ---------------------------------------------------------------------------
@@ -1016,7 +1087,7 @@ inline void DrawOptions(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont*
     }
 
     (void)title;
-    EndPage(hint, HintsFor(Screen::Options));
+    EndPage(hint, HintsFor(Screen::Options), model);
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,7 +1264,7 @@ inline void DrawDebug(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* b
 
     (void)title;
     (void)nav;
-    EndPage(hint, HintsFor(Screen::Debug));
+    EndPage(hint, HintsFor(Screen::Debug), model);
 }
 
 // ---------------------------------------------------------------------------
@@ -1342,7 +1413,7 @@ inline void DrawShaderPrep(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFo
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    EndPage(hint, HintsFor(Screen::ShaderPrep));
+    EndPage(hint, HintsFor(Screen::ShaderPrep), model);
 }
 
 // ---------------------------------------------------------------------------
@@ -1404,7 +1475,7 @@ inline void DrawNotice(ImGuiIO& io, const UiModel& model, ImFont* hero, ImFont* 
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    EndPage(hint, HintsFor(Screen::Notice));
+    EndPage(hint, HintsFor(Screen::Notice), model);
 }
 
 // ---------------------------------------------------------------------------

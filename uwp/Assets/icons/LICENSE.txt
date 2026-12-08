@@ -1,0 +1,15 @@
+Xbox button prompts in this directory
+=====================================
+
+xbox_a.png  xbox_b.png  xbox_x.png  xbox_y.png
+xbox_lb.png xbox_rb.png xbox_dpad.png xbox_view.png xbox_menu.png
+
+From "Input Prompts" (Xbox Series set) by Kenney - https://kenney.nl
+Licence: Creative Commons Zero (CC0) - http://creativecommons.org/publicdomain/zero/1.0/
+
+You can use this content for personal, educational, and commercial purposes.
+Crediting Kenney is appreciated but not required.
+
+These are the @2x (128x128) source PNGs from the pack's "Double" directory,
+copied unchanged. They are drawn at 34 px in the hint bar, so the desktop
+downsamples them by 4x rather than the 2x an upscale would have needed.

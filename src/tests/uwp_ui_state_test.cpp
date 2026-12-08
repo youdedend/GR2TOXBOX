@@ -441,6 +441,47 @@ int main() {
         EXPECT(hints.count <= 5, "the Home bar carries five hints, not six");
     }
 
+    // --- every hint glyph resolves to the icon it should ------------------
+    //
+    // `GlyphFor` is the one place the hint string and the picture are joined, and
+    // it has an obvious trap: "LB" and "B" differ only in length, so a test that
+    // matched on the first character would answer B for LB and put a green B on
+    // the Prev-tab hint. That is why the comparison is the whole string.
+    {
+        EXPECT(GlyphFor("A") == PadGlyph::A, "A -> A");
+        EXPECT(GlyphFor("B") == PadGlyph::B, "B -> B");
+        EXPECT(GlyphFor("X") == PadGlyph::X, "X -> X");
+        EXPECT(GlyphFor("Y") == PadGlyph::Y, "Y -> Y");
+        EXPECT(GlyphFor("LB") == PadGlyph::LeftBumper, "LB -> LeftBumper, not B");
+        EXPECT(GlyphFor("RB") == PadGlyph::RightBumper, "RB -> RightBumper, not B");
+        EXPECT(GlyphFor("VIEW") == PadGlyph::View, "VIEW -> View");
+        EXPECT(GlyphFor("MENU") == PadGlyph::Menu, "MENU -> Menu");
+        EXPECT(GlyphFor("DPAD") == PadGlyph::Dpad, "DPAD -> Dpad");
+        EXPECT(GlyphFor("") == PadGlyph::None, "empty glyph -> None");
+        EXPECT(GlyphFor(nullptr) == PadGlyph::None, "null glyph -> None");
+        EXPECT(GlyphFor("START") == PadGlyph::None, "an unknown glyph degrades, never guesses");
+    }
+
+    // Every glyph in every hint table must be either a real button with an icon or
+    // a deliberate non-button; anything else means a page asks for a picture that
+    // does not ship, and the bar silently falls back to a drawn pill.
+    {
+        for (int i = 0; i <= static_cast<int>(Screen::Notice); ++i) {
+            const HintSet hints = HintsFor(static_cast<Screen>(i));
+            for (int h = 0; h < hints.count; ++h) {
+                const PadGlyph pad = GlyphFor(hints.hints[h].glyph);
+                EXPECT(pad != PadGlyph::None,
+                       "every shipped hint glyph names a controller button");
+                const int index = static_cast<int>(pad) - 1;
+                EXPECT(index >= 0 && index < kGlyphIconCount,
+                       "and that button has an icon file in kGlyphIconFiles");
+            }
+        }
+        EXPECT_EQ(static_cast<int>(std::size(kGlyphIconFiles)), kGlyphIconCount,
+                  "the file table and the count agree");
+        EXPECT_EQ(kGlyphIconCount, 9, "nine sprites ship: A B X Y LB RB DPAD VIEW MENU");
+    }
+
     std::printf("uwp_ui_state_test: all cases passed\n");
     return 0;
 }
