@@ -548,10 +548,11 @@ void FailuresLeaveTheMapsUntouched() {
         CHECK(SameMap(f, fmem));
     }
     {
-        // The direct size the old clamp produced: larger than the map.
+        // A direct size larger than the pre-initialized map must be rejected.
         PhysMap d = MakeMap({FreeArea(0, ConsoleDirect)});
         PhysMap f = fmem;
-        CHECK(Core::MemoryManager::InstallMemoryRegions(d, f, ConsoleDirect, 3072 * M, 128 * M, 0,
+        CHECK(Core::MemoryManager::InstallMemoryRegions(d, f, ConsoleDirect,
+                                                        ConsoleDirect + 512 * M, 128 * M, 0,
                                                         true) == Result::DirectWouldGrow);
         CHECK(SameMap(d, MakeMap({FreeArea(0, ConsoleDirect)})));
         CHECK(SameMap(f, fmem));
