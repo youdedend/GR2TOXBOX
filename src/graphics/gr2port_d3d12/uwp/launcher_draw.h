@@ -349,6 +349,9 @@ inline void DrawHintBar(ImFont* hint, const Hint* hints, int count, const UiMode
 /// call site. Key art, when the dump has any, is drawn by the caller immediately
 /// after this call and before its own cards.
 inline void BeginPage(ImGuiIO& io, ImVec2 size, const UiModel::KeyArtView& art = {}) {
+    if (size.x <= 0.0f || size.y <= 0.0f) {
+        size = ImVec2(Layout::kCanvasW, Layout::kCanvasH);
+    }
     io.DisplaySize = size;
     ImGui::NewFrame();
     // Order matters, and it was wrong: the painted backdrop is opaque, so drawing

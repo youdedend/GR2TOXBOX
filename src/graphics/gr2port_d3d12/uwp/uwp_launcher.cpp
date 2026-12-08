@@ -1314,6 +1314,8 @@ bool ConsoleSession() {
         auto& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
+        io.DisplaySize = ImVec2(Launcher::Ui::Layout::kCanvasW, Launcher::Ui::Layout::kCanvasH);
+        io.DeltaTime = 1.0f / 60.0f;
         io.BackendRendererName = "GR2port D3D12 launcher";
         io.BackendFlags |=
             ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures;
