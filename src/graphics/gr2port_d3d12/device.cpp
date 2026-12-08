@@ -714,19 +714,21 @@ void WaitForFence(Device& device, u64 value) {
 
 void TrimForSuspend(Device& device) {
     // Landmine #41: Xbox freezes the process when the PLM `Suspending` deferral is
-    // completed. If the driver's residency working set is still resident at that
-    // moment, the OS reclaims it the hard way on resume -- the title comes back
-    // from the guide with its allocations evicted, or never comes back at all and
-    // is terminated. `IDXGIDevice3::Trim()` is the documented way to say "nothing
-    // is being drawn; drop what you can" and it is cheap (it does not wait).
+    // completed. On Direct3D 12, ID3D12Device does not implement IDXGIDevice3, so
+    // draining the graphics queue fence ensures no GPU work remains in flight when
+    // the OS suspends the title. We still query IDXGIDevice3::Trim() if available.
     if (!device.device) {
         return;
     }
+    if (device.graphics_queue && device.timeline_fence && !device.device_lost) {
+        const u64 fence = SignalFence(device);
+        if (fence != 0) {
+            WaitForFence(device, fence);
+            Gr2Port::Blackbox::Milestone("suspend trim: D3D12 graphics queue drained before deferral");
+        }
+    }
     ComPtr<IDXGIDevice3> dxgi;
     if (FAILED(device.device.As(&dxgi)) || !dxgi) {
-        // IDXGIDevice3 is not the interesting failure: a device that does not
-        // implement it is still trimmable by the platform on its own terms.
-        Gr2Port::Blackbox::Milestone("suspend trim skipped: no IDXGIDevice3 on this device");
         return;
     }
     dxgi->Trim();

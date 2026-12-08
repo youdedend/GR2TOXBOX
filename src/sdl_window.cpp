@@ -156,149 +156,161 @@ void WindowSDL::SetIcon(std::span<const u8> png_data) {
 #endif
 void WindowSDL::WaitEvent() {
 #if defined(GR2_XBOX_UWP)
-    if(!Gr2Port::Uwp::PumpConsoleEvents()) {is_open=false;return;}
+    if (!Gr2Port::Uwp::PumpConsoleEvents()) {
+        is_open = false;
+        return;
+    }
 #endif
     // Called on main thread
-    SDL_Event event;
-
-#if defined(GR2_XBOX_UWP)
-    if (!SDL_WaitEventTimeout(&event,1)) {
-#else
-    if (!SDL_WaitEvent(&event)) {
-#endif
-        return;
-    }
-
-    if (Libraries::Mouse::PushSDLEvent(event) || Libraries::Keyboard::PushSDLEvent(event)) {
-        return;
-    }
-
-    if (ImGui::Core::ProcessEvent(&event)) {
-        return;
-    }
-
-    switch (event.type) {
-    case SDL_EVENT_WINDOW_RESIZED:
-    case SDL_EVENT_WINDOW_MAXIMIZED:
-    case SDL_EVENT_WINDOW_RESTORED:
-    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
-    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
-        OnResize();
-        break;
-    case SDL_EVENT_WINDOW_MINIMIZED:
-    case SDL_EVENT_WINDOW_EXPOSED:
-        is_shown = event.type == SDL_EVENT_WINDOW_EXPOSED;
-        OnResize();
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        Input::OnMouseMotion(event.motion.xrel, event.motion.yrel);
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-    case SDL_EVENT_MOUSE_WHEEL:
-    case SDL_EVENT_MOUSE_WHEEL_OFF:
-    case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP:
-        OnKeyboardMouseInput(&event);
-        break;
-    case SDL_EVENT_GAMEPAD_ADDED:
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        controllers.TryOpenSDLControllers();
-        break;
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-    case SDL_EVENT_GAMEPAD_BUTTON_UP:
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
-    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
-        OnGamepadEvent(&event);
-        break;
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-    case SDL_EVENT_QUIT:
-        is_open = false;
-        break;
-    case SDL_EVENT_QUIT_DIALOG:
-        Overlay::ToggleQuitWindow();
-        break;
-    case SDL_EVENT_TOGGLE_FULLSCREEN: {
-        // GR2port: the display settings choose the fullscreen mode.
-        Gr2Port::Window::ToggleFullscreen();
-        break;
-    }
-    case SDL_EVENT_TOGGLE_PAUSE:
-        if (DebugState.IsGuestThreadsPaused()) {
-            LOG_INFO(Frontend, "Game Resumed");
-            DebugState.ResumeGuestThreads();
-        } else {
-            LOG_INFO(Frontend, "Game Paused");
-            DebugState.PauseGuestThreads();
+    const auto dispatch_event = [this](SDL_Event& event) {
+        if (Libraries::Mouse::PushSDLEvent(event) || Libraries::Keyboard::PushSDLEvent(event)) {
+            return;
         }
-        break;
-    case SDL_EVENT_CHANGE_CONTROLLER:
-        UNREACHABLE_MSG("todo");
-        break;
-    case SDL_EVENT_TOGGLE_SIMPLE_FPS:
-        Overlay::ToggleSimpleFps();
-        break;
-    case SDL_EVENT_TOGGLE_FRIENDS:
-        // GR2port has no friends window: the key is taken and dropped.
-        break;
-    case SDL_EVENT_RELOAD_INPUTS:
-        Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
-        break;
-    case SDL_EVENT_MOUSE_TO_JOYSTICK:
-    case SDL_EVENT_MOUSE_TO_GYRO:
-    case SDL_EVENT_MOUSE_TO_TOUCHPAD:
-        // GR2port: the mouse always turns the camera, so its mode does not change.
-        break;
-    case SDL_EVENT_MOUSE_TO_TOUCHPAD_SWIPE: {
-        // GR2port: swipes take the left button and a free cursor, so the mouse stops turning the
-        // camera while they are on.
-        const bool swipe = !Input::IsTouchpadSwipeEnabled();
-        Input::EnableTouchpadSwipe(swipe);
-        Input::SetMouseMode(swipe ? Input::MouseMode::Off : Input::MouseMode::Joystick);
-        SDL_SetWindowRelativeMouseMode(this->GetSDLWindow(), !swipe);
-        break;
-    }
-    case SDL_EVENT_ADD_VIRTUAL_USER:
-        for (int i = 0; i < 4; i++) {
-            if (controllers[i]->user_id == -1) {
-                auto u = UserManagement.GetUserByPlayerIndex(i + 1);
-                if (!u) {
+
+        if (ImGui::Core::ProcessEvent(&event)) {
+            return;
+        }
+
+        switch (event.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_MAXIMIZED:
+        case SDL_EVENT_WINDOW_RESTORED:
+        case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+        case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+            OnResize();
+            break;
+        case SDL_EVENT_WINDOW_MINIMIZED:
+        case SDL_EVENT_WINDOW_EXPOSED:
+            is_shown = event.type == SDL_EVENT_WINDOW_EXPOSED;
+            OnResize();
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            Input::OnMouseMotion(event.motion.xrel, event.motion.yrel);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_MOUSE_WHEEL:
+        case SDL_EVENT_MOUSE_WHEEL_OFF:
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            OnKeyboardMouseInput(&event);
+            break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            controllers.TryOpenSDLControllers();
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+        case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+        case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+        case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+            OnGamepadEvent(&event);
+            break;
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        case SDL_EVENT_QUIT:
+            is_open = false;
+            break;
+        case SDL_EVENT_QUIT_DIALOG:
+            Overlay::ToggleQuitWindow();
+            break;
+        case SDL_EVENT_TOGGLE_FULLSCREEN: {
+            // GR2port: the display settings choose the fullscreen mode.
+            Gr2Port::Window::ToggleFullscreen();
+            break;
+        }
+        case SDL_EVENT_TOGGLE_PAUSE:
+            if (DebugState.IsGuestThreadsPaused()) {
+                LOG_INFO(Frontend, "Game Resumed");
+                DebugState.ResumeGuestThreads();
+            } else {
+                LOG_INFO(Frontend, "Game Paused");
+                DebugState.PauseGuestThreads();
+            }
+            break;
+        case SDL_EVENT_CHANGE_CONTROLLER:
+            UNREACHABLE_MSG("todo");
+            break;
+        case SDL_EVENT_TOGGLE_SIMPLE_FPS:
+            Overlay::ToggleSimpleFps();
+            break;
+        case SDL_EVENT_TOGGLE_FRIENDS:
+            // GR2port has no friends window: the key is taken and dropped.
+            break;
+        case SDL_EVENT_RELOAD_INPUTS:
+            Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
+            break;
+        case SDL_EVENT_MOUSE_TO_JOYSTICK:
+        case SDL_EVENT_MOUSE_TO_GYRO:
+        case SDL_EVENT_MOUSE_TO_TOUCHPAD:
+            // GR2port: the mouse always turns the camera, so its mode does not change.
+            break;
+        case SDL_EVENT_MOUSE_TO_TOUCHPAD_SWIPE: {
+            // GR2port: swipes take the left button and a free cursor, so the mouse stops turning the
+            // camera while they are on.
+            const bool swipe = !Input::IsTouchpadSwipeEnabled();
+            Input::EnableTouchpadSwipe(swipe);
+            Input::SetMouseMode(swipe ? Input::MouseMode::Off : Input::MouseMode::Joystick);
+            SDL_SetWindowRelativeMouseMode(this->GetSDLWindow(), !swipe);
+            break;
+        }
+        case SDL_EVENT_ADD_VIRTUAL_USER:
+            for (int i = 0; i < 4; i++) {
+                if (controllers[i]->user_id == -1) {
+                    auto u = UserManagement.GetUserByPlayerIndex(i + 1);
+                    if (!u) {
+                        break;
+                    }
+                    controllers[i]->user_id = u->user_id;
+                    controllers[i]->ConnectController(controllers[i]->m_sdl_gamepad);
+                    UserManagement.LoginUser(u, i + 1);
                     break;
                 }
-                controllers[i]->user_id = u->user_id;
-                controllers[i]->ConnectController(controllers[i]->m_sdl_gamepad);
-                UserManagement.LoginUser(u, i + 1);
-                break;
             }
-        }
-        break;
-    case SDL_EVENT_REMOVE_VIRTUAL_USER:
-        LOG_INFO(Input, "Remove user");
-        for (int i = 3; i >= 0; i--) {
-            if (controllers[i]->user_id != -1) {
-                UserManagement.LogoutUser(UserManagement.GetUserByID(controllers[i]->user_id));
-                controllers[i]->DisconnectController();
-                controllers[i]->user_id = -1;
-                break;
+            break;
+        case SDL_EVENT_REMOVE_VIRTUAL_USER:
+            LOG_INFO(Input, "Remove user");
+            for (int i = 3; i >= 0; i--) {
+                if (controllers[i]->user_id != -1) {
+                    UserManagement.LogoutUser(UserManagement.GetUserByID(controllers[i]->user_id));
+                    controllers[i]->DisconnectController();
+                    controllers[i]->user_id = -1;
+                    break;
+                }
             }
+            break;
+        case SDL_EVENT_RDOC_CAPTURE:
+            if (VideoCore::IsRenderDocLoaded()) {
+                VideoCore::TriggerCapture();
+            } else {
+                VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly);
+            }
+            break;
+        case SDL_EVENT_SCREENSHOT_WITH_OVERLAYS:
+            VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
+            break;
+        default:
+            break;
         }
-        break;
-    case SDL_EVENT_RDOC_CAPTURE:
-        if (VideoCore::IsRenderDocLoaded()) {
-            VideoCore::TriggerCapture();
-        } else {
-            VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly);
-        }
-        break;
-    case SDL_EVENT_SCREENSHOT_WITH_OVERLAYS:
-        VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::WithOverlays);
-        break;
-    default:
-        break;
+    };
+
+    SDL_Event event;
+#if defined(GR2_XBOX_UWP)
+    if (!SDL_WaitEventTimeout(&event, 1)) {
+        return;
     }
+    int drained = 0;
+    do {
+        dispatch_event(event);
+        ++drained;
+    } while (is_open && drained < 64 && SDL_WaitEventTimeout(&event, 0));
+#else
+    if (!SDL_WaitEvent(&event)) {
+        return;
+    }
+    dispatch_event(event);
+#endif
 }
 
 void WindowSDL::InitTimers() {

@@ -385,14 +385,34 @@ void Initialize() noexcept {
 void Write(const char* text, std::size_t size, bool flush) noexcept {
     try {
         std::lock_guard lock(log_mutex);
-        Line prefix; prefix.Text("t="); prefix.Dec(GetTickCount64() - start_tick); prefix.Text("ms ");
-        const auto emit = [&](const char* p, std::size_t n) {
-            Remember(p, n);
-            Raw(local_boot, p, static_cast<DWORD>(n), flush);
-            Raw(usb_boot, p, static_cast<DWORD>(n), flush);
-        };
-        if (size) { emit(prefix.data, prefix.used); emit(text, size); emit("\r\n", 2); }
-        else { Raw(local_boot, "", 0, flush); Raw(usb_boot, "", 0, flush); }
+        if (!size) {
+            Raw(local_boot, "", 0, flush);
+            Raw(usb_boot, "", 0, flush);
+            return;
+        }
+        Line line;
+        line.Text("t=");
+        line.Dec(GetTickCount64() - start_tick);
+        line.Text("ms ");
+        if (size <= sizeof(line.data) - line.used - 2) {
+            std::memcpy(line.data + line.used, text, size);
+            line.used += static_cast<DWORD>(size);
+            line.data[line.used++] = '\r';
+            line.data[line.used++] = '\n';
+            Remember(line.data, line.used);
+            Raw(local_boot, line.data, line.used, flush);
+            Raw(usb_boot, line.data, line.used, flush);
+        } else {
+            Remember(line.data, line.used);
+            Remember(text, size);
+            Remember("\r\n", 2);
+            Raw(local_boot, line.data, line.used, false);
+            Raw(local_boot, text, static_cast<DWORD>(size), false);
+            Raw(local_boot, "\r\n", 2, flush);
+            Raw(usb_boot, line.data, line.used, false);
+            Raw(usb_boot, text, static_cast<DWORD>(size), false);
+            Raw(usb_boot, "\r\n", 2, flush);
+        }
     } catch (...) {}
 }
 void Flush() noexcept {
@@ -431,7 +451,7 @@ void ProbeUsb() noexcept {
     try {
         std::lock_guard lock(log_mutex);
         const auto now = GetTickCount64();
-        if (usb_boot != INVALID_HANDLE_VALUE || (last_probe && now - last_probe < 2000)) return;
+        if (usb_boot != INVALID_HANDLE_VALUE || (last_probe && now - last_probe < 30000)) return;
         last_probe = now;
         wchar_t root[] = L"D:\\";
         for (wchar_t drive = L'D'; drive <= L'Z'; ++drive) {

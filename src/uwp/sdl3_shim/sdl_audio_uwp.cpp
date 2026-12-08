@@ -17,15 +17,19 @@
 
 #if defined(GR2_XBOX_UWP)
 
+#include <combaseapi.h>
 #include <xaudio2.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <vector>
 
 #include <wrl/client.h>
+
+#include "uwp/blackbox_log.h"
 
 namespace Gr2Sdl::Audio {
 
@@ -77,8 +81,23 @@ bool Open(const SDL_AudioSpec& spec) {
         return true;
     }
 
+    // Guest audio threads may not have initialized COM yet; XAudio2Create fails
+    // with CO_E_NOTINITIALIZED without an active apartment. RPC_E_CHANGED_MODE
+    // is expected on the ASTA UI thread and means COM is already initialized.
+    const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com_hr) && com_hr != RPC_E_CHANGED_MODE) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "XAudio2: CoInitializeEx failed hr=0x%08x",
+                      static_cast<unsigned>(com_hr));
+        Gr2Port::Blackbox::Milestone(msg);
+    }
+
     HRESULT hr = XAudio2Create(g_engine.GetAddressOf(), 0, XAUDIO2_DEFAULT_PROCESSOR);
     if (FAILED(hr)) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "XAudio2: XAudio2Create failed hr=0x%08x",
+                      static_cast<unsigned>(hr));
+        Gr2Port::Blackbox::Milestone(msg);
         return false;
     }
 
@@ -88,6 +107,10 @@ bool Open(const SDL_AudioSpec& spec) {
     hr = g_engine->CreateMasteringVoice(&g_master, 0, 0, 0, nullptr, nullptr,
                                         AudioCategory_GameEffects);
     if (FAILED(hr)) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "XAudio2: CreateMasteringVoice failed hr=0x%08x",
+                      static_cast<unsigned>(hr));
+        Gr2Port::Blackbox::Milestone(msg);
         g_engine.Reset();
         return false;
     }
@@ -95,6 +118,10 @@ bool Open(const SDL_AudioSpec& spec) {
     const WAVEFORMATEX format = ToWaveFormat(spec);
     hr = g_engine->CreateSourceVoice(&g_source, &format);
     if (FAILED(hr)) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "XAudio2: CreateSourceVoice failed hr=0x%08x",
+                      static_cast<unsigned>(hr));
+        Gr2Port::Blackbox::Milestone(msg);
         g_master->DestroyVoice();
         g_master = nullptr;
         g_engine.Reset();

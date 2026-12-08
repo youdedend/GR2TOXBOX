@@ -45,11 +45,11 @@ winrt::Windows::Gaming::Input::Gamepad g_gamepad{nullptr};
 /// the flag is read under the same lock the state is read under.
 bool g_dirty = true;
 
-/// Reads the 0..1 doubles the API reports into the -1..1 sticks SDL expects.
+/// Clamps the -1..1 doubles Windows.Gaming.Input reports for thumbsticks.
 float ToSigned(const double value) {
-    // The API already writes the stick's own range; the clamp is for the small
-    // overshoot a worn pad produces at the extremes.
-    return static_cast<float>(std::clamp(value * 2.0 - 1.0, -1.0, 1.0));
+    // Windows.Gaming.Input thumbsticks are already in [-1.0, +1.0] with 0.0 at
+    // rest (not 0..1). Clamp only to absorb slight sensor overshoot.
+    return static_cast<float>(std::clamp(value, -1.0, 1.0));
 }
 
 float ToTrigger(const double value) {
@@ -104,7 +104,15 @@ State Read() {
         return State{};
     }
 
-    const auto reading = g_gamepad.GetCurrentReading();
+    winrt::Windows::Gaming::Input::GamepadReading reading{};
+    try {
+        reading = g_gamepad.GetCurrentReading();
+    } catch (const winrt::hresult_error&) {
+        g_gamepad = nullptr;
+        g_controller = nullptr;
+        g_dirty = true;
+        return State{};
+    }
 
     State state{};
     state.connected = true;
@@ -162,10 +170,11 @@ State Read() {
     state.buttons[static_cast<int>(Button::Misc1)] =
         (static_cast<unsigned int>(buttons) & 0x2000u) != 0u;
 
+    // WinRT reports +Y = up; SDL3 (and DualShock 4) expects -Y = up, +Y = down.
     state.axes[static_cast<int>(Axis::LeftX)] = ToSigned(reading.LeftThumbstickX);
-    state.axes[static_cast<int>(Axis::LeftY)] = ToSigned(reading.LeftThumbstickY);
+    state.axes[static_cast<int>(Axis::LeftY)] = ToSigned(-reading.LeftThumbstickY);
     state.axes[static_cast<int>(Axis::RightX)] = ToSigned(reading.RightThumbstickX);
-    state.axes[static_cast<int>(Axis::RightY)] = ToSigned(reading.RightThumbstickY);
+    state.axes[static_cast<int>(Axis::RightY)] = ToSigned(-reading.RightThumbstickY);
     state.axes[static_cast<int>(Axis::LeftTrigger)] = ToTrigger(reading.LeftTrigger);
     state.axes[static_cast<int>(Axis::RightTrigger)] = ToTrigger(reading.RightTrigger);
 

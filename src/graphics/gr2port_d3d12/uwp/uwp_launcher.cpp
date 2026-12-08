@@ -1221,7 +1221,10 @@ Launcher::TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, Sessi
         const int count = static_cast<int>(page.rows.size());
         const int step = session.tab_cooldown.Step(in.lb_pressed, in.rb_pressed,
                                                    std::chrono::steady_clock::now());
-        if (step) {
+        if (in.b_pressed) {
+            Pop(session.nav);
+            in.Consume();
+        } else if (step) {
             session.nav.tab = StepTab(session.nav.tab, step);
             session.nav.option_focus = 0;
             in.Consume();
@@ -1258,9 +1261,6 @@ Launcher::TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, Sessi
                 if (row.kind != Launcher::RowKind::Action && row.kind != Launcher::RowKind::ReadOnly) {
                     ApplyOptionStep(session, row, -1);
                 }
-            } else if (in.b_pressed) {
-                Push(session.nav, Launcher::Screen::Home);
-                in.Consume();
             }
         }
         session.BuildPages();
@@ -1290,6 +1290,16 @@ Launcher::TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, Sessi
         session.model.log_scroll = ClampLogScroll(
             session.model.log_scroll, session.model.log_lines.size(),
             static_cast<int>(kLogViewerLines));
+        break;
+    }
+    case Launcher::Screen::Notice: {
+        if (in.b_pressed || in.a_pressed) {
+            Pop(session.nav);
+            if (session.nav.screen == Launcher::Screen::Notice) {
+                session.nav.screen = Launcher::Screen::Home;
+            }
+            in.Consume();
+        }
         break;
     }
     default:
@@ -1383,6 +1393,11 @@ bool ConsoleSession() {
             return true;
         }
         Blackbox::Milestone("Frame 1 presented; probing USB diagnostics and console settings");
+
+        // Leave the Frame 1 startup Notice splash immediately so normal boots
+        // enter Home (Safe Mode or USB Browser override this below when needed).
+        session.nav.screen = Launcher::Screen::Home;
+        session.nav.back_to = Launcher::Screen::Home;
 
         // Safe post-present initialization: USB blackbox attach + LocalState.
         Blackbox::ProbeUsb();
