@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Dedicated ImGui input assembler layout, matching ImDrawVert's 20 bytes.
-cbuffer Projection : register(b0) {
+cbuffer Projection : register(b1) {
     float2 g_scale;
     float2 g_translate;
 };

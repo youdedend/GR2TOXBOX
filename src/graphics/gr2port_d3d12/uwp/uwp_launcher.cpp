@@ -1065,7 +1065,7 @@ void ApplyOptionStep(SessionState& session, const OptionRow& row, int delta) {
 
 /// One launcher frame: read the pad, feed the state machine, fill the model, draw,
 /// present. Launch intent and session stop are distinct outcomes.
-TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
+Launcher::TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
                   const std::string& notice_headline, const std::string& notice_body,
                   bool notice_error) {
     PadInput in = ReadPad();
@@ -1117,7 +1117,7 @@ TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& s
         const bool go_rescan = (in.a_pressed && rescan_row) || in.y_pressed;
         const bool go_logs = (in.a_pressed && logs_row) || in.view_pressed;
 
-        if (launch_intent == TickResult::LaunchRequested) {
+        if (launch_intent == Launcher::TickResult::LaunchRequested) {
             // The caller owns the launch: it needs the banner loop and the
             // scene-attachment handoff, and this function stays about one frame.
             return launch_intent;
@@ -1304,10 +1304,10 @@ TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& s
          notice_error);
 
     if (!PumpConsoleEvents()) {
-        return TickResult::Stopped;
+        return Launcher::TickResult::Stopped;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
-    return TickResult::Continue;
+    return Launcher::TickResult::Continue;
 }
 
 } // namespace
@@ -1446,10 +1446,10 @@ bool ConsoleSession() {
 
         while (SessionRunning()) {
             const auto result = TickLauncher(io, fonts, session, "", "", false);
-            if (result == TickResult::Stopped || !SessionRunning()) {
+            if (result == Launcher::TickResult::Stopped || !SessionRunning()) {
                 break;
             }
-            if (result != TickResult::LaunchRequested) {
+            if (result != Launcher::TickResult::LaunchRequested) {
                 continue;
             }
             // Home and Safe Mode both get here only after an explicit A edge

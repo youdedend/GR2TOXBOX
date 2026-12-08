@@ -46,6 +46,7 @@ bool ImGuiGpu::Create(Device& device, BindlessHeap& heap) {
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = 4;
+    params[0].Constants.ShaderRegister = 1; // Projection at b1
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[1].DescriptorTable = {1, &range};
