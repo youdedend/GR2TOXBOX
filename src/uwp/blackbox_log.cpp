@@ -38,6 +38,10 @@ std::atomic_flag crashing = ATOMIC_FLAG_INIT;
 std::atomic<std::uint64_t> frame{0}, pso{0}, guest_base{GuestBase}, guest_size{GuestSize};
 std::atomic<std::uint32_t> pass{0};
 std::atomic<std::uint64_t> pso_count{0};
+#if defined(GR2_XBOX_UWP)
+std::atomic<std::uint64_t> next_heartbeat_ms{0};
+#endif
+std::uint64_t log_sequence = 0; // guarded by log_mutex
 
 // Landmine #22: DRED is off (Guard::DredEnabled is false unless a developer opts
 // in), so the last 128 submissions are kept on the CPU side instead. One record
@@ -393,7 +397,8 @@ void Write(const char* text, std::size_t size, bool flush) noexcept {
         Line line;
         line.Text("t=");
         line.Dec(GetTickCount64() - start_tick);
-        line.Text("ms ");
+        line.Text("ms seq="); line.Dec(++log_sequence);
+        line.Text(" tid="); line.Dec(GetCurrentThreadId()); line.Text(" ");
         if (size <= sizeof(line.data) - line.used - 2) {
             std::memcpy(line.data + line.used, text, size);
             line.used += static_cast<DWORD>(size);
@@ -483,12 +488,50 @@ void RecordGuestArena(const void* base, std::uint64_t size, bool success) noexce
     l.Text(" base="); l.Hex(reinterpret_cast<std::uint64_t>(base)); l.Text(" bytes="); l.Dec(size);
     Write(l.data, l.used, true);
 }
+#if defined(GR2_XBOX_UWP)
+namespace {
+void AppendAppMemory(Line& l) noexcept {
+    try {
+        using winrt::Windows::System::MemoryManager;
+        const auto usage = MemoryManager::AppMemoryUsage();
+        const auto limit = MemoryManager::AppMemoryUsageLimit();
+        l.Text(" app_bytes="); l.Dec(usage);
+        l.Text(" app_limit_bytes="); l.Dec(limit);
+    } catch (...) {
+        l.Text(" app_memory=unavailable");
+    }
+}
+} // namespace
+
+void Snapshot(const char* stage) noexcept {
+    Line l;
+    l.Text("snapshot stage="); l.Text(stage);
+    l.Text(" frame="); l.Dec(frame.load(std::memory_order_relaxed));
+    l.Text(" submit_count="); l.Dec(submit_serial.load(std::memory_order_relaxed));
+    l.Text(" pass="); l.Hex32(pass.load(std::memory_order_relaxed));
+    l.Text(" last_pso="); l.Hex(pso.load(std::memory_order_relaxed));
+    l.Text(" pso_count="); l.Dec(pso_count.load(std::memory_order_relaxed));
+    AppendAppMemory(l);
+    Write(l.data, l.used, true);
+}
+#endif
+
 void Frame(std::uint64_t value) noexcept {
     frame.store(value, std::memory_order_relaxed);
     if (value == 1) {
         Line l; l.Text("first submitted frame; startup_pso_count="); l.Dec(pso_count.load(std::memory_order_relaxed));
         Write(l.data, l.used, true);
     }
+#if defined(GR2_XBOX_UWP)
+    // Per-frame calls update the in-memory state; only persist one sample per
+    // interval so tracing doesn't turn into a storage benchmark.
+    const auto now = GetTickCount64();
+    auto deadline = next_heartbeat_ms.load(std::memory_order_relaxed);
+    if (now >= deadline && next_heartbeat_ms.compare_exchange_strong(
+                               deadline, now + 2000, std::memory_order_relaxed)) {
+        Snapshot("frame-heartbeat");
+    }
+#endif
     ProbeUsb();
 }
 void Pass(std::uint32_t value) noexcept { pass.store(value, std::memory_order_relaxed); }
@@ -507,15 +550,7 @@ void PipelineCreation(const char* kind, bool begin, std::uint64_t hash,
     if (!begin) {
         l.Text(" hr="); l.Hex32(static_cast<std::uint32_t>(hr));
     }
-    try {
-        using winrt::Windows::System::MemoryManager;
-        const auto usage = MemoryManager::AppMemoryUsage();
-        const auto limit = MemoryManager::AppMemoryUsageLimit();
-        l.Text(" app_bytes="); l.Dec(usage);
-        l.Text(" app_limit_bytes="); l.Dec(limit);
-    } catch (...) {
-        l.Text(" app_memory=unavailable");
-    }
+    AppendAppMemory(l);
     Write(l.data, l.used, true);
 }
 #endif

@@ -308,22 +308,30 @@ void NotifySuspending() {
     // freezes the process the moment it does, and work left until after that is
     // work that never runs -- which is how a title gets terminated instead of
     // suspended.
+    Blackbox::Milestone("suspend: rumble stop begin");
     Gr2Sdl::Pad::Rumble(0.0f, 0.0f);
+    Blackbox::Milestone("suspend: rumble stop end");
     if (EmulatorState::GetInstance()->IsGameRunning()) {
         // Pausing records the guest clock now; ResumeGuestThreads adds the whole
         // frozen interval back to the process time counter, which is what keeps
         // the game from seeing the console's time away as one enormous frame.
+        Blackbox::Milestone("suspend: guest pause begin");
         DebugState.PauseGuestThreads();
+        Blackbox::Milestone("suspend: guest pause end");
         g_reason.store(PauseReason::AwaitResumeAfterSuspend);
     }
     // Never fatal: a host-test build, or a suspend that arrives before the first
     // swapchain, has no device to trim.
     try {
+        Blackbox::Milestone("suspend: GPU trim begin");
         Renderer::TrimForSuspend();
+        Blackbox::Milestone("suspend: GPU trim end");
     } catch (...) {
         Blackbox::Milestone("suspend trim threw; continuing to complete the deferral");
     }
+    Blackbox::Milestone("suspend: audio stop begin");
     Gr2Sdl::Audio::Suspend();
+    Blackbox::Milestone("suspend: audio stop end");
     Blackbox::Milestone(
         "app model suspend: rumble zeroed, guest paused, device trimmed, audio stopped");
 }

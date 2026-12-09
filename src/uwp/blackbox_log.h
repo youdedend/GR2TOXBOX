@@ -31,6 +31,8 @@ void Pass(std::uint32_t pass) noexcept;
 void Pso(std::uint64_t hash) noexcept;
 void PsoCreated(std::uint64_t hash) noexcept;
 #if defined(GR2_XBOX_UWP)
+// Persist a compact frame, submission, pipeline and memory snapshot.
+void Snapshot(const char* stage) noexcept;
 // Cold pipeline creation only, not cache hits or per-draw bindings.
 void PipelineCreation(const char* kind, bool begin, std::uint64_t hash,
                       std::uint64_t bytecode_bytes, std::int32_t hr = 0) noexcept;
