@@ -74,7 +74,7 @@ constexpr auto kResumeDelay = std::chrono::milliseconds(250);
 constexpr std::uint64_t kMemoryProbePeriodMs = 1000;
 
 /// The last band seen, so a transition is logged once instead of every frame.
-Guard::MemoryPressure g_last_pressure = Guard::MemoryPressure::None;
+std::atomic<Guard::MemoryPressure> g_last_pressure{Guard::MemoryPressure::None};
 
 /// Landmines #24/#31/#32: keep the process inside the 5,120 MiB Game-mode pool.
 ///
@@ -308,22 +308,30 @@ void NotifySuspending() {
     // freezes the process the moment it does, and work left until after that is
     // work that never runs -- which is how a title gets terminated instead of
     // suspended.
+    Blackbox::Milestone("suspend: rumble stop begin");
     Gr2Sdl::Pad::Rumble(0.0f, 0.0f);
+    Blackbox::Milestone("suspend: rumble stop end");
     if (EmulatorState::GetInstance()->IsGameRunning()) {
         // Pausing records the guest clock now; ResumeGuestThreads adds the whole
         // frozen interval back to the process time counter, which is what keeps
         // the game from seeing the console's time away as one enormous frame.
+        Blackbox::Milestone("suspend: guest pause begin");
         DebugState.PauseGuestThreads();
+        Blackbox::Milestone("suspend: guest pause end");
         g_reason.store(PauseReason::AwaitResumeAfterSuspend);
     }
     // Never fatal: a host-test build, or a suspend that arrives before the first
     // swapchain, has no device to trim.
     try {
+        Blackbox::Milestone("suspend: GPU trim begin");
         Renderer::TrimForSuspend();
+        Blackbox::Milestone("suspend: GPU trim end");
     } catch (...) {
         Blackbox::Milestone("suspend trim threw; continuing to complete the deferral");
     }
+    Blackbox::Milestone("suspend: audio stop begin");
     Gr2Sdl::Audio::Suspend();
+    Blackbox::Milestone("suspend: audio stop end");
     Blackbox::Milestone(
         "app model suspend: rumble zeroed, guest paused, device trimmed, audio stopped");
 }
@@ -332,6 +340,10 @@ void NotifyResuming() {
     Gr2Sdl::Audio::Resume();
     Blackbox::Milestone(
         "app model resume: audio engine restarted; the guest stays paused until A");
+}
+
+bool UnderMemoryPressure() {
+    return Guard::ShouldEvictColdCaches(g_last_pressure.load(std::memory_order_relaxed));
 }
 
 void Update() {

@@ -349,6 +349,19 @@ int main() {
     // --- navigation ------------------------------------------------------
     {
         Navigator nav;
+        for (const auto page : {Screen::Home, Screen::SafeMode}) {
+            Navigator launch_nav;
+            launch_nav.screen = page;
+            EXPECT(HomeLaunchIntent(launch_nav, true, true) == TickResult::LaunchRequested,
+                   "A on the validated launch row hands off instead of stopping");
+            EXPECT(HomeLaunchIntent(launch_nav, false, true) == TickResult::Continue,
+                   "no validated dump cannot launch");
+            EXPECT(HomeLaunchIntent(launch_nav, true, false) == TickResult::Continue,
+                   "no A edge cannot launch");
+            launch_nav.home_focus = 1;
+            EXPECT(HomeLaunchIntent(launch_nav, true, true) == TickResult::Continue,
+                   "A on another row is not a launch");
+        }
         Push(nav, Screen::Options);
         EXPECT(nav.screen == Screen::Options, "pushing moves to the screen");
         EXPECT(nav.back_to == Screen::Home, "pushing remembers where to come back to");

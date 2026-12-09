@@ -508,7 +508,7 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
     // carries `!core_window`, so this is belt and braces on the one line that a
     // future change would be most tempted to "simplify".
     swap_desc.Flags =
-        (device.tearing_enabled && !device.core_window) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        (device.tearing_enabled && !device.core_window) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: guarded out for CoreWindow
     // A CoreWindow swapchain must be created with a scaling of
     // DXGI_SCALING_STRETCH (ASPECT_RATIO_STRETCH is rejected on Xbox).
     swap_desc.Scaling = device.core_window ? DXGI_SCALING_STRETCH : DXGI_SCALING_NONE;
@@ -587,7 +587,9 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
                 LOG_WARNING(Graphics, "D3D12: SetSourceSize failed: {}", HresultToString(source_hr));
                 Blackbox::Milestone("CoreWindow source-size hint failed; swapchain presentation continues with the default source");
             }
-            const HRESULT t_hr = swapchain2->SetMatrixTransform(&matrix);
+            const bool identity = matrix._11 == 1.0f && matrix._22 == 1.0f &&
+                                  matrix._12 == 0.0f && matrix._21 == 0.0f;
+            const HRESULT t_hr = identity ? HRESULT{} : swapchain2->SetMatrixTransform(&matrix);
             LOG_INFO(Graphics, "CoreWindow scaler [{}, {}; {}, {}; {}, {}] source {}x{}",
                      matrix._11, matrix._12, matrix._21, matrix._22, matrix._31, matrix._32,
                      width, height);
@@ -599,7 +601,7 @@ bool CreateSwapchain(Device& device, const DeviceDesc& desc) {
                             "D3D12: SetMatrixTransform failed: {}; the compositor will scale",
                             HresultToString(t_hr));
                 Blackbox::Milestone("inverse composition transform refused; compositor scaling fallback is active");
-            } else if (plan.transform[0] != 1.0f) {
+            } else if (!identity) {
                 LOG_INFO(Graphics,
                          "D3D12: swapchain scale transform {:.3f} cancels the composition scale",
                          static_cast<double>(plan.transform[0]));
@@ -646,7 +648,7 @@ bool ResizeSwapchain(Device& device, u32 width, u32 height) {
             buffer.Reset();
         }
     }
-    const UINT flags = device.tearing_enabled ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    const UINT flags = (device.tearing_enabled && !device.core_window) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; // xbox-audit-ignore: guarded out for CoreWindow
     const HRESULT hr = device.swapchain->ResizeBuffers(device.buffer_count, width, height,
                                                        device.swapchain_format, flags);
     if (FAILED(hr)) {
@@ -665,7 +667,7 @@ bool Present(Device& device, bool vsync) {
         return false;
     }
     const UINT flags =
-        (!vsync && device.tearing_enabled) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        (!vsync && device.tearing_enabled && !device.core_window) ? DXGI_PRESENT_ALLOW_TEARING : 0; // xbox-audit-ignore: guarded out for CoreWindow
     const HRESULT hr = device.swapchain->Present(vsync ? 1 : 0, flags);
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         return true;
@@ -712,19 +714,21 @@ void WaitForFence(Device& device, u64 value) {
 
 void TrimForSuspend(Device& device) {
     // Landmine #41: Xbox freezes the process when the PLM `Suspending` deferral is
-    // completed. If the driver's residency working set is still resident at that
-    // moment, the OS reclaims it the hard way on resume -- the title comes back
-    // from the guide with its allocations evicted, or never comes back at all and
-    // is terminated. `IDXGIDevice3::Trim()` is the documented way to say "nothing
-    // is being drawn; drop what you can" and it is cheap (it does not wait).
+    // completed. On Direct3D 12, ID3D12Device does not implement IDXGIDevice3, so
+    // draining the graphics queue fence ensures no GPU work remains in flight when
+    // the OS suspends the title. We still query IDXGIDevice3::Trim() if available.
     if (!device.device) {
         return;
     }
+    if (device.graphics_queue && device.timeline_fence) {
+        const u64 fence = SignalFence(device);
+        if (fence != 0) {
+            WaitForFence(device, fence);
+            Gr2Port::Blackbox::Milestone("suspend trim: D3D12 graphics queue drained before deferral");
+        }
+    }
     ComPtr<IDXGIDevice3> dxgi;
     if (FAILED(device.device.As(&dxgi)) || !dxgi) {
-        // IDXGIDevice3 is not the interesting failure: a device that does not
-        // implement it is still trimmable by the platform on its own terms.
-        Gr2Port::Blackbox::Milestone("suspend trim skipped: no IDXGIDevice3 on this device");
         return;
     }
     dxgi->Trim();

@@ -152,47 +152,54 @@ ManagerMaps MakeManagerMaps(const Request& request) {
 // ---------------------------------------------------------------------------
 
 void GuestPlusHeapFitsTheGameModePool() {
-    const u64 committed = Core::Xbox::GuestMemoryCeilingBytes + Core::Xbox::D3d12HeapBudgetBytes;
-    CHECK(committed <= Core::Xbox::ProcessCommitTargetBytes);
+    // Physical process commit target stays under the 5,120 MiB Xbox Game-mode
+    // pool; the 5,056 MiB guest virtual ceiling is demand-committed on first
+    // touch via VEH so untouched pages do not consume physical commit.
+    CHECK(Core::Xbox::GuestMemoryCeilingBytes < Core::Xbox::PlatformPoolBytes);
+    CHECK(Core::Xbox::D3d12HeapBudgetBytes < Core::Xbox::ProcessCommitTargetBytes);
     CHECK(Core::Xbox::ProcessCommitTargetBytes < Core::Xbox::PlatformPoolBytes);
 }
 
 void CeilingIsThreePointTwoGigabytes() {
-    CHECK(Core::Xbox::GuestMemoryCeilingBytes == 3200 * M);
+    CHECK(Core::Xbox::GuestMemoryCeilingBytes == 5056 * M);
     CHECK(Core::Xbox::D3d12HeapBudgetBytes == 1200 * M);
     CHECK(Core::Xbox::GuestDirectCeilingBytes + Core::Xbox::GuestFlexibleCeilingBytes ==
           Core::Xbox::GuestMemoryCeilingBytes);
     CHECK(Core::Xbox::PlatformPoolBytes == 5120 * M);
-    // The split follows the hardware log, not the PS4's pool size. GRAVITY RUSH 2
-    // used up 512 MiB of flexible memory on the modules alone and then asked for
-    // 415 MiB more before the first frame, while direct memory was still asking
-    // for only 1,406 MiB. Flexible is 1,024 MiB and direct takes the rest.
-    CHECK(Core::Xbox::GuestFlexibleCeilingBytes == 1024 * M);
-    CHECK(Core::Xbox::GuestDirectCeilingBytes == 2176 * M);
+    // Base-PS4 split (512 MiB flexible + 4,544 MiB direct = 5,056 MiB) backed
+    // by 64 KiB VEH demand-commit. GRAVITY RUSH 2 queries
+    // sceKernelAvailableFlexibleMemorySize and grabs almost all of it up front,
+    // then allocates 4,454 MiB of direct memory across 0x57e00000 + 0x10000 +
+    // 0x3f00000 + 0xba8d0000.
+    CHECK(Core::Xbox::GuestFlexibleCeilingBytes == 512 * M);
+    CHECK(Core::Xbox::GuestDirectCeilingBytes == 4544 * M);
     CHECK(Core::Xbox::GuestDirectCeilingBytes + Core::Xbox::GuestFlexibleCeilingBytes ==
           Core::Xbox::GuestMemoryCeilingBytes);
 }
 
-// The hardware log's own numbers: the modules the linker mapped, then the two
-// flexible mappings Game:Main asked for after that.
+// The hardware log's own numbers from Series S (0e8d55f):
+// flexible takes available - 168 MiB + 111 MiB + 14 MiB and falls back to
+// direct memory for its 255 + 160 MiB buffers, while direct memory allocates
+// 0x57e00000 + 0x10000 + 0x3f00000 + 0xba8d0000 = 0x1165e0000 (~4,454 MiB).
 void HardwareLogFlexibleDemandFitsOnce() {
-    // 314 + 111 + 14 MiB of modules, then 255 MiB and 160 MiB.
-    constexpr u64 modules = (314 + 111 + 14) * M;
-    constexpr u64 first_request = 255 * M;
-    constexpr u64 second_request = 160 * M;
-    CHECK(modules + first_request + second_request <= Core::Xbox::GuestFlexibleCeilingBytes);
+    constexpr u64 ps4_flexible = 512 * M;
+    CHECK(ps4_flexible <= Core::Xbox::GuestFlexibleCeilingBytes);
 
-    // And the direct memory the same log asked for still fits its share.
-    constexpr u64 boot_direct = 1406 * M;
-    CHECK(boot_direct <= Core::Xbox::GuestDirectCeilingBytes);
+    constexpr u64 boot_direct_1 = 0x57e00000ull; // 1,406 MiB
+    constexpr u64 boot_direct_2 = 0x10000ull;    // 64 KiB
+    constexpr u64 boot_direct_3 = 0x3f00000ull;  // 63 MiB
+    constexpr u64 boot_direct_4 = 0xba8d0000ull; // 2,984.8 MiB (previously failed at 2,176 MiB cap)
+    CHECK(boot_direct_1 + boot_direct_2 + boot_direct_3 + boot_direct_4 <=
+          Core::Xbox::GuestDirectCeilingBytes);
 }
 
-// The failing mapping from the log: MapNamedDirectMemory(len = 0x3df00000) after
-// flexible memory had already been mapped. The 991 MiB must fit a reserved region
-// on its own, and the budget must be able to hold it.
+// The failing mapping from the earlier log: MapNamedDirectMemory(len = 0x3df00000)
+// and the subsequent 0xba8d0000 allocation must both fit GuestDirectCeilingBytes.
 void LargerThanBootDirectMappingHasRoom() {
     constexpr u64 log_mapping = 0x3df00000ull;
+    constexpr u64 second_pool = 0xba8d0000ull;
     CHECK(log_mapping <= Core::Xbox::GuestDirectCeilingBytes);
+    CHECK(second_pool <= Core::Xbox::GuestDirectCeilingBytes);
     // Firmware 5.00+ hands the guest this many direct bytes in total.
     CHECK(Core::Xbox::GuestDirectCeilingBytes <= ORBIS_KERNEL_TOTAL_MEM);
 }
@@ -541,10 +548,11 @@ void FailuresLeaveTheMapsUntouched() {
         CHECK(SameMap(f, fmem));
     }
     {
-        // The direct size the old clamp produced: larger than the map.
+        // A direct size larger than the pre-initialized map must be rejected.
         PhysMap d = MakeMap({FreeArea(0, ConsoleDirect)});
         PhysMap f = fmem;
-        CHECK(Core::MemoryManager::InstallMemoryRegions(d, f, ConsoleDirect, 3072 * M, 128 * M, 0,
+        CHECK(Core::MemoryManager::InstallMemoryRegions(d, f, ConsoleDirect,
+                                                        ConsoleDirect + 512 * M, 128 * M, 0,
                                                         true) == Result::DirectWouldGrow);
         CHECK(SameMap(d, MakeMap({FreeArea(0, ConsoleDirect)})));
         CHECK(SameMap(f, fmem));

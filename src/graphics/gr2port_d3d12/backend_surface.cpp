@@ -42,6 +42,7 @@
 
 #if defined(GR2_XBOX_UWP)
 #include "uwp/sdl3_shim/pad_state.h"
+#include "uwp/xbox_session.h"
 #endif
 
 namespace Gr2Port {
@@ -198,7 +199,7 @@ bool Initialize(void* core_window) {
     if(FAILED(next->device.device->CreateDescriptorHeap(&rtvs,IID_PPV_ARGS(next->rtvs.GetAddressOf()))) ||
        !next->Targets() || !next->ring.Create(next->device) ||
        !D3D12::CreateRootSignature(next->device,next->root) || !next->heap.Create(next->device) || !next->heap.ReserveTextureRange() ||
-       !next->imgui.Create(next->device,next->root,next->heap)) return false;
+       !next->imgui.Create(next->device,next->heap)) return false;
 #if !defined(GR2_XBOX_UWP)
     if(!next->AttachScene()) return false;
 #endif
@@ -462,7 +463,11 @@ bool Tick() {
     bool ui_ok=true;
     if(s.attached) {
         s.residency.completed=completed;
+#if defined(GR2_XBOX_UWP)
+        s.allocator.BeginFrame(completed, Uwp::Session::UnderMemoryPressure());
+#else
         s.allocator.BeginFrame(completed);
+#endif
         Meshes::Update(list,submission,completed);
         Gr2Port::Textures::Update(list,submission,completed);
         // Retire before taking: the producer may need these slots immediately.
@@ -532,7 +537,7 @@ bool Tick() {
     list.list->ClearRenderTargetView(rtv,clear,0,nullptr);
     // Sticky picture is drawn every display tick, including ticks with no packet.
     if(ui_ok&&s.has_picture)ui_ok=s.ui.RecordPresent(list,s.latest,d.swapchain_width,d.swapchain_height);
-    const bool drawn=s.imgui.Record(list,u32(s.frames%D3D12::FramesInFlight),ImGuiRelay::Latest());
+    const bool drawn=s.imgui.Record(list,s.ring.CurrentFrameIndex(),ImGuiRelay::Latest());
     list.list->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
     list.Transition(s.buffers[index].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT);
     if(!s.ring.EndFrame(list)) {s.ready=false;return false;}

@@ -155,7 +155,7 @@ bool Upload(CommandList& cmd, u32 handle, u64 fence, bool refresh) {
     }
     UploadBuffer staging;
     if (layout.tiled) {
-        if (!staging.Create(*g_context, layout.source_bytes)) {
+        if (!staging.Create(*g_context, layout.source_bytes, true)) {
             ++g_stats.failed;
             return false;
         }
@@ -191,7 +191,7 @@ bool Upload(CommandList& cmd, u32 handle, u64 fence, bool refresh) {
         g_context->heap->WriteBufferUav(output, detiled.Get(), 0, (layout.source_bytes + 3) / 4, 0);
     } else {
         UploadBuffer linear;
-        if (!linear.Create(*g_context, layout.copy_bytes)) {
+        if (!linear.Create(*g_context, layout.copy_bytes, true)) {
             ++g_stats.failed;
             return false;
         }
@@ -312,8 +312,22 @@ void Collect(u64 fence, u64 completed) {
             g_context->heap->RecycleSrv(t.input);
         if (t.output)
             g_context->heap->RecycleSrv(t.output);
+        g_context->allocator->ReturnStaging(t.source, t.fence);
+        g_context->allocator->ReturnStaging(t.repack, t.fence);
         return true;
     });
+    if (g_context->allocator->UnderPressure() && completed && completed != UINT64_MAX) {
+        // Only the no-longer-published twin, with the same retirement window
+        // Upload uses before overwriting its descriptor. Active handles stay valid.
+        for (auto& resident : g_resident) {
+            const auto inactive = resident.twin.active ^ 1u;
+            if (resident.images[inactive] && resident.twin.CanRotate(completed)) {
+                g_stats.allocated_bytes -= resident.bytes[inactive];
+                resident.images[inactive].Reset();
+                resident.bytes[inactive] = 0;
+            }
+        }
+    }
     for (auto h : g_destroyed)
         g_retiring.push_back({h, fence + SceneRing::Slots + 2});
     g_destroyed.clear();
@@ -366,7 +380,7 @@ void Update(D3D12::CommandList& cmd, u64 fence, u64 completed) {
     Collect(fence, completed);
     if (!g_white_uploaded) {
         UploadBuffer white;
-        if (!white.Create(*g_context, 256))
+        if (!white.Create(*g_context, 256, true))
             return;
         std::memset(white.cpu, 255, 256);
         white.Unmap();

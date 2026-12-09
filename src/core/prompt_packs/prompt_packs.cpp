@@ -1274,10 +1274,15 @@ private:
                 std::memcpy(dst + done, m_overlay->toc.data() + at, count);
             } else if (at < base_end) {
                 if (!m_base->Seek(static_cast<s64>(at), Common::FS::SeekOrigin::SetOrigin)) {
+                    LOG_ERROR(Loader, "Prompt overlay backing seek failed: offset={:#x}", at);
                     break;
                 }
-                const s64 got = m_base->Read(dst + done, std::min(size - done, base_end - at));
-                if (got <= 0) {
+                const auto requested = std::min(size - done, base_end - at);
+                const s64 got = m_base->Read(dst + done, requested);
+                if (got <= 0 || static_cast<u64>(got) > requested) {
+                    LOG_ERROR(Loader,
+                              "Prompt overlay backing read failed: offset={:#x} bytes={} result={}",
+                              at, requested, got);
                     break;
                 }
                 count = static_cast<u64>(got);

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 GR2port
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -37,6 +38,7 @@
 #include "core/file_sys/directories/normal_directory.h"
 #include "core/file_sys/directories/pfs_directory.h"
 #include "core/file_sys/fs.h"
+#include "core/file_sys/staged_read.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -1565,6 +1567,9 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
     if (file->type == Core::FileSys::FileType::Device) {
         s64 result = file->device->preadv(iov, iovcnt, offset);
         if (result < 0) {
+            LOG_ERROR(Kernel_Fs, "preadv device failed: fd={} path='{}' offset={:#x} "
+                                 "iovcnt={} backend_result={}",
+                      fd, file->m_guest_name, offset, iovcnt, result);
             ErrSceToPosix(result);
             return -1;
         }
@@ -1572,6 +1577,9 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
     } else if (file->type == Core::FileSys::FileType::Directory) {
         s64 result = file->directory->preadv(iov, iovcnt, offset);
         if (result < 0) {
+            LOG_ERROR(Kernel_Fs, "preadv directory failed: fd={} path='{}' offset={:#x} "
+                                 "iovcnt={} backend_result={}",
+                      fd, file->m_guest_name, offset, iovcnt, result);
             ErrSceToPosix(result);
             return -1;
         }
@@ -1588,9 +1596,16 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
         file->Seek(pos);
     };
     if (!file->Seek(offset)) {
+        LOG_ERROR(Kernel_Fs, "preadv seek failed: fd={} path='{}' offset={:#x} iovcnt={}",
+                  fd, file->m_guest_name, offset, iovcnt);
         *__Error() = POSIX_EIO;
         return -1;
     }
+#if defined(GR2_XBOX_UWP)
+    // Keep host/kernel I/O out of uncommitted guest pages; a CPU copy can
+    // trigger the guest demand-commit handler, an OS read into them cannot.
+    std::array<u8, 16 * 1024> scratch;
+#endif
     s64 total_read = 0;
     for (s32 i = 0; i < iovcnt; i++) {
         if (iov[i].iov_len == 0) {
@@ -1600,8 +1615,21 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
             *__Error() = POSIX_EFAULT;
             return -1;
         }
-        s64 bytes = ReadFile(file, iov[i].iov_base, iov[i].iov_len);
+#if defined(GR2_XBOX_UWP)
+        const s64 bytes = Core::FileSys::ReadViaHostBuffer(
+            iov[i].iov_base, iov[i].iov_len, scratch,
+            [file](void* dst, u64 size) { return ReadFile(file, dst, size); });
+#else
+        const s64 bytes = ReadFile(file, iov[i].iov_base, iov[i].iov_len);
+#endif
         if (bytes < 0) {
+            LOG_ERROR(Kernel_Fs,
+                      "preadv backend read failed: fd={} path='{}' backend={} offset={:#x} "
+                      "iov={}/{} requested_bytes={} completed_bytes={} backend_result={} errno={}",
+                      fd, file->m_guest_name,
+                      !file->handle ? "missing" : (file->GetHostFile() ? "host" : "virtual"),
+                      offset, i, iovcnt, iov[i].iov_len, total_read, bytes, *__Error());
+            *__Error() = POSIX_EIO;
             return total_read > 0 ? total_read : -1;
         }
         total_read += bytes;
@@ -1615,8 +1643,10 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
 s64 PS4_SYSV_ABI sceKernelPreadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s64 offset) {
     s64 result = posix_preadv(fd, iov, iovcnt, offset);
     if (result < 0) {
-        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
-        return ErrnoToSceKernelError(*__Error());
+        const int error = *__Error();
+        LOG_ERROR(Kernel_Fs, "preadv failed: fd={} iovcnt={} offset={:#x} result={} errno={}",
+                  fd, iovcnt, offset, result, error);
+        return ErrnoToSceKernelError(error);
     }
     return result;
 }

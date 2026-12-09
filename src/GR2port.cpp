@@ -916,6 +916,7 @@ bool BootConsoleGame(const GameCheck::Game& validated_game) {
     // to the guest; if it ends before here, the wait loop is where to look.
     Blackbox::Milestone("handing dump to Core::Emulator::Run");
     emulator->Run(validated_game.root);
+    Blackbox::Milestone("Core::Emulator::Run returned to console launcher");
     return true;
 }
 }

@@ -29,7 +29,7 @@ MemoryManager::MemoryManager() {
     const ReservedSpanList regions = CollectUsableSpans(impl.GetUsableRegions());
     u64 total_usable_space = 0;
     for (std::size_t i = 0; i < regions.size(); ++i) {
-        const ReservedSpan& region = regions.spans[i];
+        const ReservedSpan& region = regions.data()[i];
         vma_map.emplace(region.lower, VirtualMemoryArea{region.lower, region.upper - region.lower});
         LOG_INFO(Kernel_Vmm, "{:#x} - {:#x}", region.lower, region.upper);
     }
@@ -1683,51 +1683,17 @@ VAddr MemoryManager::SearchFree(VAddr virtual_addr, u64 size, u32 alignment) {
     // Align up the virtual_addr first.
     virtual_addr = Common::AlignUp(virtual_addr, alignment);
 
-    // The address has to land inside a single host reservation, so the search is
-    // driven by the reservations themselves rather than by the free VMAs alone.
-    // `GetUsableRegions()` is the same list the VMA map was seeded from, so an
-    // address found here is free in the map; the VMA check below confirms it.
-    //
-    // The span list is a stack array, not a vector.
-    //
-    // It used to be `spans.reserve(reserved.size())` over a
-    // `boost::icl::interval_set`, and `interval_set::size()` is the set's
-    // *cardinality* -- the number of addresses it covers -- not its interval
-    // count. The guest user area alone is ~915 GiB, so that reserve() asked for
-    // roughly fourteen terabytes and threw std::bad_alloc out of the first
-    // module's constructor, before eboot.bin had been read at all. The interval
-    // count on this platform is three. A fixed array removes the allocation
-    // entirely, which is the only version of this that cannot go wrong again.
+    // Host boundaries never change; FindVMA checks live guest occupancy.
     const ReservedSpanList spans =
         CollectUsableSpans(impl.GetUsableRegions(), virtual_addr, max_search_address);
-
-    while (true) {
-        const u64 candidate =
-            Core::FindFirstFittingAddress(virtual_addr, size, alignment, spans.data(), spans.size());
-        if (candidate == 0 || candidate >= max_search_address) {
-            break;
-        }
-
-        // FindVMA, not vma_map.find(): the map is keyed by each VMA's base, and a
-        // candidate the span search produced is almost never exactly a base. An
-        // exact-key lookup therefore misses whenever the candidate sits inside the
-        // VMA that holds it, and the old code read that miss as "nothing here,
-        // step forward by the alignment" -- walking the whole reservation one
-        // alignment step at a time.
-        auto it = FindVMA(candidate);
-        if (it != vma_map.end() && it->second.IsFree() && it->second.Contains(candidate, size)) {
-            return candidate;
-        }
-
-        // Inside this reservation but the VMA map says it is not free. Skip past
-        // whatever occupies it and keep looking; giving up here would fail a
-        // mapping that a later reservation could still hold.
-        const VAddr next = it == vma_map.end() ? candidate + alignment
-                                               : it->second.base + it->second.size;
-        if (next <= virtual_addr) {
-            break;
-        }
-        virtual_addr = next;
+    const u64 candidate = FindFreeInReservedSpans(
+        virtual_addr, max_search_address, size, alignment, spans,
+        [this](u64 address) -> const VirtualMemoryArea* {
+            const auto it = FindVMA(address);
+            return it == vma_map.end() ? nullptr : &it->second;
+        });
+    if (candidate != 0) {
+        return candidate;
     }
 
     // Couldn't find a suitable VMA, return an error.

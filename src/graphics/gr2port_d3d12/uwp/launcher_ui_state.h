@@ -649,6 +649,15 @@ struct Navigator {
     int debug_focus = 0;
 };
 
+enum class TickResult { Continue, LaunchRequested, Stopped };
+
+[[nodiscard]] constexpr TickResult HomeLaunchIntent(const Navigator& nav, bool validated_game,
+                                                    bool a_pressed) noexcept {
+    return (nav.screen == Screen::Home || nav.screen == Screen::SafeMode) &&
+                   validated_game && nav.home_focus == 0 && a_pressed
+               ? TickResult::LaunchRequested : TickResult::Continue;
+}
+
 /// Every push records where to come back to. A push from the same screen twice
 /// is a no-op rather than a stack, which is what keeps the Debug chord from
 /// nesting pages when it is held.

@@ -43,6 +43,7 @@
 #include "uwp/xbox_wifi_log_server.h"
 #include "common/logging/log.h"
 #include "common/uwp_fs.h"
+#include "common/stb.h"
 #include "imgui/imgui_texture.h"
 #include "imgui/renderer/font_stack.h"
 
@@ -56,12 +57,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <span>
+#include <windows.h>
 #include <optional>
 #include <string>
 #include <thread>
@@ -322,83 +327,126 @@ LauncherFonts LoadLauncherFonts(ImGuiIO& io) {
 /// A missing or undecodable file is not an error: the painted backdrop in
 /// `DrawBackdrop` is the fallback, which is why every draw path works with
 /// `art == nullptr`.
+struct LauncherTextureDeleter {
+    void operator()(ImGui::Texture* texture) const {
+        ImGuiRelay::Forget(texture);
+        delete texture;
+    }
+};
+
 struct KeyArt {
-    ImGui::RefCountedTexture texture;
+    std::unique_ptr<ImGui::Texture, LauncherTextureDeleter> texture;
     int width = 0;
     int height = 0;
 
-    [[nodiscard]] bool Valid() const {
-        const auto image = texture.GetTexture();
-        return image.im_id != nullptr && image.width > 0;
-    }
-    [[nodiscard]] ImTextureID Id() const { return texture.GetTexture().im_id; }
+    [[nodiscard]] bool Valid() const { return texture != nullptr; }
+    [[nodiscard]] ImTextureID Id() const { return texture.get(); }
 };
 
-/// The launcher's own key art, shipped inside the package.
-///
-/// Before a dump is chosen there is no `pic1.png` to show, and Home drew only
-/// the painted skyline -- which made the first screen a player ever sees the
-/// plainest one. This is the same official art, dimmed and pre-shaded on the
-/// build host by `tools/art/make_uwp_assets.py`, so it costs one decode at
-/// startup and nothing at run time.
-///
-/// A missing file is not an error: the painted backdrop in `DrawBackdrop` is
-/// still the floor, and this only raises it.
-KeyArt LoadPackagedArt() {
-    KeyArt art;
-    try {
-        const auto installed =
-            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
-        const std::filesystem::path dir{installed.Path().c_str()};
-        auto texture = ImGui::RefCountedTexture::DecodePngFile(dir / "Assets" / "default_backdrop.png");
-        const auto image = texture.GetTexture();
-        if (image.im_id != nullptr && image.width > 0 && image.height > 0) {
-            art.texture = std::move(texture);
-            art.width = static_cast<int>(image.width);
-            art.height = static_cast<int>(image.height);
-            Blackbox::Milestone("launcher key art: packaged default backdrop decoded");
-            return art;
-        }
-    } catch (...) {
-        // Package::Current() throws off-package; the painted backdrop covers it.
+// The launcher runs before ImGui::Core starts its texture worker. Decode on
+// this thread and register the pixels now, so the next Capture can see them.
+constexpr std::size_t kMaxLauncherPngBytes = 16 * 1024 * 1024;
+
+KeyArt DecodeLauncherPng(std::span<const u8> bytes, const char*& reason) {
+    constexpr int max_extent = 4096;
+    int width = 0, height = 0;
+    if (bytes.empty() || bytes.size() > kMaxLauncherPngBytes) {
+        reason = "PNG is empty or exceeds the encoded size limit";
+        return {};
     }
+    const int size = static_cast<int>(bytes.size());
+    if (!stbi_info_from_memory(bytes.data(), size, &width, &height, nullptr)) {
+        reason = stbi_failure_reason();
+        return {};
+    }
+    if (width <= 0 || height <= 0 || width > max_extent || height > max_extent) {
+        reason = "PNG dimensions out of range";
+        return {};
+    }
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{
+        stbi_load_from_memory(bytes.data(), size, &width, &height, nullptr, 4), stbi_image_free};
+    if (!pixels) {
+        reason = stbi_failure_reason();
+        return {};
+    }
+    KeyArt art;
+    art.texture.reset(new ImGui::Texture);
+    art.width = width;
+    art.height = height;
+    ImGuiRelay::KeepPixels(art.texture.get(), pixels.get(), width, height);
     return art;
 }
 
-/// The nine Xbox button sprites, decoded once from `Assets/icons/` beside the
-/// executable's install location.
-///
-/// Kept in a struct rather than free globals so the texture objects outlive every
-/// frame that draws them; `RefCountedTexture` releases on destruction, and the
-/// pointer the draw list holds is the address of the cache entry, not a copy.
+KeyArt LoadInstalledPng(const std::filesystem::path& path) {
+    const auto fail = [&](const std::string& reason) {
+        Blackbox::Milestone(("launcher PNG: " + Utf8(path) + ": " + reason).c_str());
+        return KeyArt{};
+    };
+    errno = 0;
+    const std::unique_ptr<std::FILE, decltype(&std::fclose)> file{
+        Common::UwpFs::OpenCFile(path, "rb"), std::fclose};
+    if (!file) {
+        const auto error = GetLastError();
+        const int crt_error = errno;
+        return fail(crt_error != 0 ? "FromApp stream open failed (CRT errno " +
+                                         std::to_string(crt_error) + ")"
+                                   : "FromApp file open failed (Win32 " +
+                                         std::to_string(error) + ")");
+    }
+    if (std::fseek(file.get(), 0, SEEK_END) != 0) {
+        return fail("could not seek to end of PNG");
+    }
+    const long size = std::ftell(file.get());
+    if (size <= 0 || static_cast<std::size_t>(size) > kMaxLauncherPngBytes ||
+        std::fseek(file.get(), 0, SEEK_SET) != 0) {
+        return fail("could not determine a valid PNG size or rewind the file");
+    }
+    std::vector<u8> bytes(static_cast<std::size_t>(size));
+    if (std::fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) {
+        return fail("short read");
+    }
+    const char* reason = nullptr;
+    auto art = DecodeLauncherPng(bytes, reason);
+    return art.Valid() ? std::move(art) : fail(reason ? reason : "PNG decode failed");
+}
+
+std::filesystem::path InstalledAssets() {
+    const auto installed = winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
+    return std::filesystem::path{installed.Path().c_str()} / "Assets";
+}
+
+KeyArt LoadPackagedArt() {
+    try {
+        return LoadInstalledPng(InstalledAssets() / "default_backdrop.png");
+    } catch (...) {
+        Blackbox::Milestone("launcher key art: could not load Assets/default_backdrop.png");
+        return {};
+    }
+}
+
 struct PadGlyphIcons {
-    ImGui::RefCountedTexture textures[Launcher::kGlyphIconCount];
+    KeyArt textures[Launcher::kGlyphIconCount];
 };
 
 PadGlyphIcons LoadPadGlyphIcons() {
     PadGlyphIcons icons;
+    std::filesystem::path dir;
     try {
-        const auto installed =
-            winrt::Windows::ApplicationModel::Package::Current().InstalledLocation();
-        const std::filesystem::path dir{installed.Path().c_str()};
-        int loaded = 0;
-        for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
-            auto texture = ImGui::RefCountedTexture::DecodePngFile(
-                dir / "Assets" / "icons" / Launcher::kGlyphIconFiles[i]);
-            if (texture.GetTexture().im_id != nullptr) {
-                icons.textures[i] = std::move(texture);
-                ++loaded;
-            }
-        }
-        char note[96];
-        std::snprintf(note, sizeof(note), "launcher icons: %d of %d Xbox button sprites decoded",
-                      loaded, Launcher::kGlyphIconCount);
-        Blackbox::Milestone(note);
+        dir = InstalledAssets() / "icons";
     } catch (...) {
-        // Outside a package there is no install location. Every draw site falls
-        // back to the drawn badge, so a failure here costs the pictures, not the UI.
-        Blackbox::Milestone("launcher icons: not packaged; hint glyphs use the drawn fallback");
+        Blackbox::Milestone("launcher icons: Package::Current().InstalledLocation() unavailable for Assets/icons");
+        return icons;
     }
+    int loaded = 0;
+    for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
+        const auto path = dir / Launcher::kGlyphIconFiles[i];
+        icons.textures[i] = LoadInstalledPng(path);
+        loaded += icons.textures[i].Valid();
+    }
+    char note[96];
+    std::snprintf(note, sizeof(note), "launcher icons: %d of %d Xbox button sprites decoded",
+                  loaded, Launcher::kGlyphIconCount);
+    Blackbox::Milestone(note);
     return icons;
 }
 
@@ -408,14 +456,11 @@ KeyArt LoadKeyArt() {
         if (bytes.empty()) {
             continue;
         }
-        auto texture = ImGui::RefCountedTexture::DecodePngTexture(std::move(bytes));
-        const auto image = texture.GetTexture();
-        if (image.im_id == nullptr || image.width == 0 || image.height == 0) {
+        const char* reason = nullptr;
+        art = DecodeLauncherPng(bytes, reason);
+        if (!art.Valid()) {
             continue;
         }
-        art.texture = std::move(texture);
-        art.width = static_cast<int>(image.width);
-        art.height = static_cast<int>(image.height);
         Blackbox::Milestone("launcher key art: sce_sys/pic1.png decoded");
         return art;
     }
@@ -652,7 +697,7 @@ Gr2Port::Uwp::Input::Latch g_pad_latch;
 
 /// Reads the pad and turns it into this frame's edges. Called exactly once per
 /// frame, and every screen uses the value it returns.
-PadInput ReadPad(bool& previous_view, bool& previous_a) {
+PadInput ReadPad() {
     const auto pad = Gr2Sdl::Pad::Read();
     PadInput in;
     in.connected = pad.connected;
@@ -693,8 +738,6 @@ PadInput ReadPad(bool& previous_view, bool& previous_a) {
     in.rb_pressed = edge(Gr2Sdl::Pad::Button::RightShoulder);
     in.view_pressed = edge(Gr2Sdl::Pad::Button::Back);
     in.menu_pressed = edge(Gr2Sdl::Pad::Button::Start);
-    previous_view = in.view;
-    previous_a = in.a;
     return in;
 }
 
@@ -711,6 +754,7 @@ void Draw(ImGuiIO& io, const UiModel& model, const Navigator& nav, const Launche
     (void)art;
     Launcher::Ui::DrawScreen(io, model, nav, fonts.hero, fonts.body, fonts.title, fonts.hint,
                    notice_headline, notice_body, notice_error);
+    ImGuiRelay::Capture(*ImGui::GetDrawData());
 }
 
 // ---------------------------------------------------------------------------
@@ -731,12 +775,15 @@ struct SessionState {
 
     Launcher::LauncherSettings settings{};
     Navigator nav{};
+    Gr2Port::Uwp::Input::TabCooldown tab_cooldown;
     UiModel model{};
 
     /// The decoded key art. Lives for the session, because decoding a 1 MiB PNG
     /// on every frame is not something a menu may do.
     KeyArt art{};
+    bool art_dirty = true;
     PadGlyphIcons glyph_icons{};
+    bool glyph_icons_loaded = false;
 
     xbox::net::WifiLogServer log_server;
     bool log_server_running = false;
@@ -814,22 +861,22 @@ struct SessionState {
         debug.fps = model.live.fps;
         debug.frame_ms = model.live.frame_ms;
         model.hdr_supported = Renderer::HdrSupported();
-        if (!art.Valid()) {
+        if (art_dirty) {
+            art_dirty = false;
             // The dump's own art wins; the packaged backdrop is the fallback so
             // Home is never bare, not a replacement for the real key art.
-            art = LoadKeyArt();
+            art = game ? LoadKeyArt() : KeyArt{};
             if (!art.Valid()) {
                 art = LoadPackagedArt();
             }
         }
         ApplyKeyArt();
-        if (glyph_icons.textures[0].GetTexture().im_id == nullptr) {
+        if (!glyph_icons_loaded) {
+            glyph_icons_loaded = true;
             glyph_icons = LoadPadGlyphIcons();
         }
         for (int i = 0; i < Launcher::kGlyphIconCount; ++i) {
-            const auto image = glyph_icons.textures[i].GetTexture();
-            model.pad_glyphs[i].id =
-                image.im_id == nullptr ? nullptr : static_cast<void*>(image.im_id);
+            model.pad_glyphs[i].id = glyph_icons.textures[i].Id();
         }
     }
 
@@ -848,6 +895,7 @@ struct SessionState {
     bool Adopt(const std::filesystem::path& folder) {
         std::string error;
         auto checked = GameCheck::ValidateFolder(folder, error);
+        art_dirty = true;
         if (!checked) {
             game.reset();
             model.game.validated = false;
@@ -1016,13 +1064,11 @@ void ApplyOptionStep(SessionState& session, const OptionRow& row, int delta) {
 }
 
 /// One launcher frame: read the pad, feed the state machine, fill the model, draw,
-/// present. Returns false when the session should end.
-bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
+/// present. Launch intent and session stop are distinct outcomes.
+Launcher::TickResult TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session,
                   const std::string& notice_headline, const std::string& notice_body,
                   bool notice_error) {
-    static bool previous_view = false;
-    static bool previous_a = false;
-    PadInput in = ReadPad(previous_view, previous_a);
+    PadInput in = ReadPad();
     if (!in.connected && !session.pad_disconnected_reported) {
         session.pad_disconnected_reported = true;
         Blackbox::Milestone("no Xbox controller is connected; launcher button input is unavailable");
@@ -1061,27 +1107,27 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
             session.nav.home_focus = WrapFocus(session.nav.home_focus, 1, count);
         }
         const int focused = ClampFocus(session.nav.home_focus, count);
-        const bool launch_row = session.game.has_value() && focused == 0;
+        session.nav.home_focus = focused;
         const bool browse_row = session.game.has_value() ? focused == 1 : focused == 0;
         const bool rescan_row = session.game.has_value() ? focused == 2 : focused == 1;
         const bool logs_row = session.game.has_value() ? focused == 3 : focused == 2;
 
-        const bool go_launch = in.a_pressed && launch_row;
+        const auto launch_intent = HomeLaunchIntent(session.nav, session.game.has_value(), in.a_pressed);
         const bool go_browse = (in.a_pressed && browse_row) || in.x_pressed;
         const bool go_rescan = (in.a_pressed && rescan_row) || in.y_pressed;
         const bool go_logs = (in.a_pressed && logs_row) || in.view_pressed;
 
-        if (go_launch) {
-            session.nav.home_focus = 0;
+        if (launch_intent == Launcher::TickResult::LaunchRequested) {
             // The caller owns the launch: it needs the banner loop and the
             // scene-attachment handoff, and this function stays about one frame.
-            return false;
+            return launch_intent;
         }
         if (go_browse) {
             session.OpenBrowser();
             in.Consume();
         } else if (go_rescan) {
             session.game.reset();
+            session.art_dirty = true;
             session.model.game.validated = false;
             session.model.game.folder.clear();
             session.model.game.detail.clear();
@@ -1173,12 +1219,15 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
     case Launcher::Screen::Options: {
         OptionPage& page = session.model.options[static_cast<std::size_t>(session.nav.tab)];
         const int count = static_cast<int>(page.rows.size());
-        if (in.rb_pressed) {
-            session.nav.tab = StepTab(session.nav.tab, 1);
+        const int step = session.tab_cooldown.Step(in.lb_pressed, in.rb_pressed,
+                                                   std::chrono::steady_clock::now());
+        if (in.b_pressed) {
+            Pop(session.nav);
+            in.Consume();
+        } else if (step) {
+            session.nav.tab = StepTab(session.nav.tab, step);
             session.nav.option_focus = 0;
-        } else if (in.lb_pressed) {
-            session.nav.tab = StepTab(session.nav.tab, -1);
-            session.nav.option_focus = 0;
+            in.Consume();
         } else if (in.up_pressed) {
             session.nav.option_focus = WrapFocus(session.nav.option_focus, -1, count);
         } else if (in.down_pressed) {
@@ -1212,22 +1261,19 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
                 if (row.kind != Launcher::RowKind::Action && row.kind != Launcher::RowKind::ReadOnly) {
                     ApplyOptionStep(session, row, -1);
                 }
-            } else if (in.b_pressed) {
-                Push(session.nav, Launcher::Screen::Home);
-                in.Consume();
             }
         }
         session.BuildPages();
         break;
     }
     case Launcher::Screen::Debug: {
-        if (in.rb_pressed) {
+        const int step = session.tab_cooldown.Step(in.lb_pressed, in.rb_pressed,
+                                                   std::chrono::steady_clock::now());
+        if (step) {
+            constexpr int panes = static_cast<int>(Launcher::DebugPane::Count);
             session.nav.pane = static_cast<DebugPane>(
-                (static_cast<int>(session.nav.pane) + 1) % static_cast<int>(Launcher::DebugPane::Count));
-        } else if (in.lb_pressed) {
-            session.nav.pane = static_cast<DebugPane>(
-                (static_cast<int>(session.nav.pane) + static_cast<int>(Launcher::DebugPane::Count) - 1) %
-                static_cast<int>(Launcher::DebugPane::Count));
+                (static_cast<int>(session.nav.pane) + step + panes) % panes);
+            in.Consume();
         } else if (in.down_pressed) {
             session.model.log_scroll += 3;
         } else if (in.up_pressed) {
@@ -1246,6 +1292,16 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
             static_cast<int>(kLogViewerLines));
         break;
     }
+    case Launcher::Screen::Notice: {
+        if (in.b_pressed || in.a_pressed) {
+            Pop(session.nav);
+            if (session.nav.screen == Launcher::Screen::Notice) {
+                session.nav.screen = Launcher::Screen::Home;
+            }
+            in.Consume();
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1258,10 +1314,10 @@ bool TickLauncher(ImGuiIO& io, const LauncherFonts& fonts, SessionState& session
          notice_error);
 
     if (!PumpConsoleEvents()) {
-        return false;
+        return Launcher::TickResult::Stopped;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
-    return true;
+    return Launcher::TickResult::Continue;
 }
 
 } // namespace
@@ -1324,6 +1380,7 @@ bool ConsoleSession() {
 
         SessionState session;
         session.nav.screen = Launcher::Screen::Notice;
+        session.model.starting = true;
         session.model.game.status =
             "Presenting the first frame before probing USB storage and user settings.";
         session.model.live.debug.tier = "Xbox Series S";
@@ -1331,10 +1388,16 @@ bool ConsoleSession() {
         Draw(io, session.model, session.nav, fonts, session.art, "STARTING",
              "Presenting the first frame before probing USB storage and user settings.",
              /*notice_error=*/false);
+        session.model.starting = false;
         if (!PumpConsoleEvents()) {
             return true;
         }
         Blackbox::Milestone("Frame 1 presented; probing USB diagnostics and console settings");
+
+        // Leave the Frame 1 startup Notice splash immediately so normal boots
+        // enter Home (Safe Mode or USB Browser override this below when needed).
+        session.nav.screen = Launcher::Screen::Home;
+        session.nav.back_to = Launcher::Screen::Home;
 
         // Safe post-present initialization: USB blackbox attach + LocalState.
         Blackbox::ProbeUsb();
@@ -1396,26 +1459,17 @@ bool ConsoleSession() {
         }
         session.RefreshLive(/*force=*/true);
 
-        Attach::AttachStep step = Attach::AttachStep::KeepPresenting;
         while (SessionRunning()) {
-            if (!TickLauncher(io, fonts, session, "", "", false)) {
+            const auto result = TickLauncher(io, fonts, session, "", "", false);
+            if (result == Launcher::TickResult::Stopped || !SessionRunning()) {
                 break;
             }
-            // A launch requested by the Home page. The scene is attached here,
-            // not after this loop, for two reasons: the pipelines take about a
-            // minute on a Series S and this thread is the one that presents, so
-            // the work goes to a worker and this loop keeps presenting the
-            // shader-preparation page while it runs; and the ImGui context the
-            // banner needs lives here and is gone once the block is left.
-            if (session.nav.screen != Launcher::Screen::Home || !session.game.has_value() ||
-                session.nav.home_focus != 0) {
+            if (result != Launcher::TickResult::LaunchRequested) {
                 continue;
             }
-            // TickLauncher returns false either on a launch or on a stopped
-            // session. Distinguish them by asking the session, not by a flag.
-            if (!SessionRunning()) {
-                break;
-            }
+            // Home and Safe Mode both get here only after an explicit A edge
+            // on the validated dump's launch row.
+            const auto return_screen = session.nav.screen;
             Blackbox::Milestone("launch requested; attaching the D3D12 scene before boot");
             if (!GameCheck::HoldUserFolder()) {
                 session.model.game.status = "Another instance holds the user folder.";
@@ -1428,6 +1482,7 @@ bool ConsoleSession() {
                 Blackbox::Milestone("scene storage attachment failed before guest startup");
                 continue;
             }
+            auto step = Attach::AttachStep::KeepPresenting;
             session.nav.screen = Launcher::Screen::ShaderPrep;
             bool reported = false;
             while (SessionRunning()) {
@@ -1455,6 +1510,9 @@ bool ConsoleSession() {
                     std::chrono::milliseconds(Attach::kAttachFramePeriodMs));
             }
             Blackbox::Milestone("shader-preparation page exited");
+            if (!SessionRunning()) {
+                break;
+            }
             if (step != Attach::AttachStep::Finish || !Renderer::FinishSceneAttachment()) {
                 session.model.game.status = "The D3D12 scene could not be initialized.";
                 Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
@@ -1466,7 +1524,7 @@ bool ConsoleSession() {
                          "the launcher.",
                      /*notice_error=*/true);
                 PumpConsoleEvents();
-                session.nav.screen = Launcher::Screen::Home;
+                session.nav.screen = return_screen;
                 continue;
             }
             Blackbox::Milestone("D3D12 scene initialized while the launcher stayed live");
@@ -1482,12 +1540,6 @@ bool ConsoleSession() {
 
     Gr2Port::ImGuiRelay::ResetSnapshots();
     if (launch && SessionRunning()) {
-        // The scene was attached inside the launch path, while the launcher was
-        // still presenting; this only confirms it.
-        if (!Renderer::FinishSceneAttachment()) {
-            Blackbox::Milestone("D3D12 scene initialization failed before guest startup");
-            return false;
-        }
         Blackbox::Milestone(
             "handing dump to Core::Emulator::Run (scene ready, banner loop exited)");
         Session::ArmBootGuard("game_boot");

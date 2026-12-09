@@ -120,6 +120,7 @@ struct GameStatus {
 /// Everything the pages draw. One struct, passed by const reference to every
 /// draw function, so no page can read state another page updates.
 struct UiModel {
+    bool starting = false; // Frame 1, before settings, storage or artwork load
     LauncherSettings settings{};
     LiveStats live{};
     GameStatus game{};

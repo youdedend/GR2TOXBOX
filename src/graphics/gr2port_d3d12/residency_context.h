@@ -17,10 +17,10 @@ struct ResidencyContext {
 struct UploadBuffer {
     ResourcePtr resource;
     u8* cpu = nullptr;
-    bool Create(ResidencyContext& context, u64 bytes) {
+    bool Create(ResidencyContext& context, u64 bytes, bool cacheable = false) {
         resource = context.allocator->CreateBuffer(Residency::Align(bytes, 4),
                                                    D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
-                                                   D3D12_RESOURCE_STATE_GENERIC_READ);
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, cacheable);
         void* data = nullptr;
         const D3D12_RANGE range{0, 0};
         if (!resource || FAILED(resource->Map(0, &range, &data)))

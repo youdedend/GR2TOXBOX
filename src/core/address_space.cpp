@@ -16,10 +16,12 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/memory.h"
+#include "core/reserved_span.h"
 #include "core/uwp_wx.h"
 #include "core/uwp_memory.h"
 #include "core/uwp_guest_memory.h"
 #if defined(GR2_XBOX_UWP)
+#include "core/uwp_demand_commit.h"
 #include "core/uwp_guest_arena.h"
 #endif
 #include "core/uwp_win_compat.h"
@@ -301,6 +303,10 @@ struct AddressSpace::Impl {
 #endif
         }
 
+        // Keep the adopted early arena and all other original reservations
+        // independent of later MapRegion/Unmap splits and coalescing.
+        host_reservations = SnapshotHostReservations(regions);
+
         // Set these constants to ensure code relying on them works.
         // These do not fully encapsulate the state of the address space.
         system_managed_base = reinterpret_cast<u8*>(regions.begin()->first);
@@ -332,6 +338,33 @@ struct AddressSpace::Impl {
             {this, &Impl::PagerUnmapPage, &Impl::PagerProtectPage, &Impl::PagerCommitPage});
         ASSERT_MSG(guest_page_pager,
                    "Unable to initialize the UWP guest pager with real backing and host operations");
+
+        // Resolve AddVectoredExceptionHandler / RemoveVectoredExceptionHandler
+        // from KernelBase.dll using only official WindowsApp.lib APIs
+        // (VirtualQuery + GetProcAddress via api-ms-win-core-libraryloader).
+        // The errorhandling api-set is not statically importable in Xbox UWP
+        // AppContainer, but KernelBase exports both symbols at runtime.
+        MEMORY_BASIC_INFORMATION kb_mbi{};
+        if (WinCompat::VirtualQueryCompat(process, reinterpret_cast<const void*>(&VirtualQuery),
+                                          &kb_mbi, sizeof(kb_mbi)) != 0 &&
+            kb_mbi.AllocationBase != nullptr) {
+            auto* const kernelbase = static_cast<HMODULE>(kb_mbi.AllocationBase);
+            const auto add_veh = reinterpret_cast<PFN_AddVectoredExceptionHandler>(
+                GetProcAddress(kernelbase, "AddVectoredExceptionHandler"));
+            pfn_remove_veh = reinterpret_cast<PFN_RemoveVectoredExceptionHandler>(
+                GetProcAddress(kernelbase, "RemoveVectoredExceptionHandler"));
+            if (add_veh != nullptr) {
+                ActiveDemandCommitImpl().store(this, std::memory_order_release);
+                veh_handle = add_veh(1, &Impl::DemandCommitVectoredHandler);
+                if (veh_handle == nullptr) {
+                    ActiveDemandCommitImpl().store(nullptr, std::memory_order_release);
+                }
+            }
+        }
+        LOG_INFO(Core, "Xbox demand-commit VEH: {} (chunk={} KiB, eager_threshold={} MiB)",
+                 veh_handle ? "active" : "unavailable (falling back to eager commit)",
+                 Core::Xbox::DemandCommitChunkSize / 1024,
+                 Core::Xbox::DemandCommitEagerThreshold / 1_MB);
 #else
         BackingSize += EmulatorSettings.GetExtraDmemInMBytes() * 1_MB +
                        EmulatorSettings.GetExtraFmemInMBytes() * 1_MB;
@@ -408,10 +441,108 @@ struct AddressSpace::Impl {
         (void)self;
         return ok;
     }
+
+    using PFN_AddVectoredExceptionHandler =
+        PVOID(WINAPI*)(ULONG First, PVECTORED_EXCEPTION_HANDLER Handler);
+    using PFN_RemoveVectoredExceptionHandler = ULONG(WINAPI*)(PVOID Handle);
+
+    static std::atomic<Impl*>& ActiveDemandCommitImpl() noexcept {
+        static std::atomic<Impl*> active{nullptr};
+        return active;
+    }
+
+    void LockDemandCommit() noexcept {
+        while (demand_commit_lock.test_and_set(std::memory_order_acquire)) {
+            YieldProcessor();
+        }
+    }
+
+    void UnlockDemandCommit() noexcept {
+        demand_commit_lock.clear(std::memory_order_release);
+    }
+
+    static LONG CALLBACK DemandCommitVectoredHandler(PEXCEPTION_POINTERS ep) {
+        if (ep == nullptr || ep->ExceptionRecord == nullptr ||
+            ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+            ep->ExceptionRecord->NumberParameters < 2) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        Impl* const self = ActiveDemandCommitImpl().load(std::memory_order_acquire);
+        if (self == nullptr) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        const bool is_write = ep->ExceptionRecord->ExceptionInformation[0] == 1;
+        const bool is_exec = ep->ExceptionRecord->ExceptionInformation[0] == 8;
+        if (is_exec) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        const VAddr fault_addr =
+            static_cast<VAddr>(ep->ExceptionRecord->ExceptionInformation[1]);
+
+        std::uint64_t chunk_base = 0;
+        std::uint64_t chunk_size = 0;
+        std::uint32_t desired_prot = PAGE_NOACCESS;
+        self->LockDemandCommit();
+        const bool tracked =
+            self->demand_commit_table.LookupChunk(fault_addr, chunk_base, chunk_size, desired_prot);
+        self->UnlockDemandCommit();
+        if (!tracked || desired_prot == PAGE_NOACCESS) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (is_write && desired_prot != PAGE_READWRITE && desired_prot != PAGE_WRITECOPY) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (WinCompat::VirtualQueryCompat(self->process, reinterpret_cast<const void*>(fault_addr),
+                                          &mbi, sizeof(mbi)) == 0) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (mbi.State == MEM_COMMIT) {
+            const DWORD p = mbi.Protect & 0xFF;
+            if (is_write) {
+                return (p == PAGE_READWRITE || p == PAGE_WRITECOPY) ? EXCEPTION_CONTINUE_EXECUTION
+                                                                    : EXCEPTION_CONTINUE_SEARCH;
+            }
+            return (p != PAGE_NOACCESS) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (mbi.State != MEM_RESERVE) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        const VAddr mbi_begin = reinterpret_cast<VAddr>(mbi.BaseAddress);
+        const VAddr mbi_end = mbi_begin + mbi.RegionSize;
+        const VAddr commit_begin = std::max<VAddr>(chunk_base, mbi_begin);
+        const VAddr commit_end = std::min<VAddr>(chunk_base + chunk_size, mbi_end);
+        if (commit_end <= commit_begin) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        void* const committed = WinCompat::VirtualAllocCompat(
+            reinterpret_cast<void*>(commit_begin), commit_end - commit_begin, MEM_COMMIT,
+            desired_prot);
+        if (committed != nullptr) {
+            self->demand_commit_faults.fetch_add(1, std::memory_order_relaxed);
+            self->demand_commit_bytes.fetch_add(commit_end - commit_begin,
+                                                std::memory_order_relaxed);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        self->demand_commit_failures.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
 #endif
 
     ~Impl() {
 #if defined(GR2_XBOX_UWP)
+        ActiveDemandCommitImpl().store(nullptr, std::memory_order_release);
+        if (veh_handle != nullptr && pfn_remove_veh != nullptr) {
+            pfn_remove_veh(veh_handle);
+            veh_handle = nullptr;
+        }
+        LOG_INFO(Core, "Xbox demand-commit summary: faults={}, committed={} MiB, failures={}",
+                 demand_commit_faults.load(std::memory_order_relaxed),
+                 demand_commit_bytes.load(std::memory_order_relaxed) / 1_MB,
+                 demand_commit_failures.load(std::memory_order_relaxed));
         for (void* alloc_base : reserved_allocations) {
             if (alloc_base != nullptr) {
                 WinCompat::VirtualFreeCompat(process, alloc_base, 0, MEM_RELEASE);
@@ -465,6 +596,7 @@ struct AddressSpace::Impl {
 
 #if defined(GR2_XBOX_UWP)
     void SaveDirectSliceLocked(PAddr phys_addr, VAddr virtual_addr, u64 size, ULONG cur_prot) {
+        (void)cur_prot;
         const u64 direct_limit = DirectMemoryEnd();
         if (!preserve_direct_on_unmap.load(std::memory_order_acquire) ||
             direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
@@ -472,59 +604,98 @@ struct AddressSpace::Impl {
             return;
         }
         const u64 clamped_end = std::min<u64>(phys_addr + size, direct_limit);
-        u64 remaining = clamped_end - phys_addr;
-        if (cur_prot == PAGE_NOACCESS) {
-            DWORD old_prot{};
-            WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(virtual_addr), remaining,
-                                            PAGE_READONLY, &old_prot);
-        }
-        LARGE_INTEGER offset{};
-        offset.QuadPart = static_cast<LONGLONG>(phys_addr);
-        if (!SetFilePointerEx(direct_backing_file, offset, nullptr, FILE_BEGIN)) {
-            return;
-        }
-        const auto* src = reinterpret_cast<const u8*>(virtual_addr);
-        while (remaining > 0) {
-            const DWORD chunk = static_cast<DWORD>(std::min<u64>(remaining, 64_MB));
-            DWORD written = 0;
-            if (!WriteFile(direct_backing_file, src, chunk, &written, nullptr) ||
-                written != chunk) {
-                return;
+        const u64 total_len = clamped_end - phys_addr;
+        // Walk with VirtualQuery and only save MEM_COMMIT sub-ranges so
+        // demand-committed MEM_RESERVE holes are never faulted/committed right
+        // before MEM_DECOMMIT.
+        u64 offset_in_slice = 0;
+        while (offset_in_slice < total_len) {
+            const VAddr cur_va = virtual_addr + offset_in_slice;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (WinCompat::VirtualQueryCompat(process, reinterpret_cast<const void*>(cur_va), &mbi,
+                                              sizeof(mbi)) == 0) {
+                break;
             }
-            src += chunk;
-            remaining -= chunk;
+            const VAddr mbi_end = reinterpret_cast<VAddr>(mbi.BaseAddress) + mbi.RegionSize;
+            const u64 step = std::min<u64>(mbi_end - cur_va, total_len - offset_in_slice);
+            if (step == 0) {
+                break;
+            }
+            if (mbi.State == MEM_COMMIT) {
+                if ((mbi.Protect & 0xFF) == PAGE_NOACCESS) {
+                    DWORD old_prot{};
+                    WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(cur_va), step,
+                                                    PAGE_READONLY, &old_prot);
+                }
+                const PAddr seg_phys = phys_addr + offset_in_slice;
+                LARGE_INTEGER file_offset{};
+                file_offset.QuadPart = static_cast<LONGLONG>(seg_phys);
+                if (SetFilePointerEx(direct_backing_file, file_offset, nullptr, FILE_BEGIN)) {
+                    const auto* src = reinterpret_cast<const u8*>(cur_va);
+                    u64 rem = step;
+                    bool ok = true;
+                    while (rem > 0) {
+                        const DWORD chunk = static_cast<DWORD>(std::min<u64>(rem, 64_MB));
+                        DWORD written = 0;
+                        if (!WriteFile(direct_backing_file, src, chunk, &written, nullptr) ||
+                            written != chunk) {
+                            ok = false;
+                            break;
+                        }
+                        src += chunk;
+                        rem -= chunk;
+                    }
+                    if (ok) {
+                        saved_direct_extents.insert(
+                            boost::icl::interval<PAddr>::right_open(seg_phys, seg_phys + step));
+                    }
+                }
+            }
+            offset_in_slice += step;
         }
-        saved_direct_extents.insert(
-            boost::icl::interval<PAddr>::right_open(phys_addr, clamped_end));
     }
 
-    void RestoreDirectSlicesLocked(PAddr phys_addr, void* dst_ptr, u64 size) {
+    void RestoreDirectSlicesLocked(PAddr phys_addr, void* dst_ptr, u64 size,
+                                   bool commit_each_slice = false,
+                                   ULONG restore_prot = PAGE_READWRITE) {
         if (direct_backing_file == nullptr || direct_backing_file == INVALID_HANDLE_VALUE ||
             phys_addr >= DirectMemoryEnd() || size == 0 || saved_direct_extents.empty()) {
             return;
         }
-        const u64 clamped_end =
-            std::min<u64>(phys_addr + size, DirectMemoryEnd());
+        const u64 clamped_end = std::min<u64>(phys_addr + size, DirectMemoryEnd());
         const auto query = boost::icl::interval<PAddr>::right_open(phys_addr, clamped_end);
         const auto overlap = saved_direct_extents & query;
         auto* dst_base = static_cast<u8*>(dst_ptr);
         for (const auto& seg : overlap) {
             const PAddr seg_begin = seg.lower();
-            u64 remaining = seg.upper() - seg_begin;
+            const u64 seg_size = seg.upper() - seg_begin;
+            u64 remaining = seg_size;
             u8* dst = dst_base + (seg_begin - phys_addr);
+            if (commit_each_slice) {
+                void* const committed =
+                    WinCompat::VirtualAllocCompat(dst, seg_size, MEM_COMMIT, PAGE_READWRITE);
+                if (committed == nullptr) {
+                    GuestMappingFailure(reinterpret_cast<VAddr>(dst), seg_size);
+                }
+            }
             LARGE_INTEGER offset{};
             offset.QuadPart = static_cast<LONGLONG>(seg_begin);
             if (!SetFilePointerEx(direct_backing_file, offset, nullptr, FILE_BEGIN)) {
                 continue;
             }
+            u8* cursor = dst;
             while (remaining > 0) {
                 const DWORD chunk = static_cast<DWORD>(std::min<u64>(remaining, 64_MB));
                 DWORD got = 0;
-                if (!ReadFile(direct_backing_file, dst, chunk, &got, nullptr) || got == 0) {
+                if (!ReadFile(direct_backing_file, cursor, chunk, &got, nullptr) || got == 0) {
                     break;
                 }
-                dst += got;
+                cursor += got;
                 remaining -= got;
+            }
+            if (commit_each_slice && restore_prot != PAGE_READWRITE) {
+                DWORD old_flags{};
+                WinCompat::VirtualProtectCompat(dst, seg_size, restore_prot, &old_flags);
             }
         }
     }
@@ -563,8 +734,31 @@ struct AddressSpace::Impl {
 
 #if defined(GR2_XBOX_UWP)
         (void)protections;
-        // Placeholder-free commit: always commit PAGE_READWRITE first (strict W^X
-        // forbids RWX), populate if needed, then tighten protection.
+        // GR2's large direct/flexible pools live above the Xbox early guest
+        // base (4 GiB), including below the generic USER_MIN (64 GiB). Use
+        // VEH to back those pools on first touch, but keep low ELF/PRX module
+        // segments eager for relocations and W^X patching.
+        const bool can_demand_commit =
+            veh_handle != nullptr && fd == -1 && !region->exec_capable &&
+            prot != PAGE_EXECUTE && prot != PAGE_EXECUTE_READ &&
+            Core::Xbox::IsDemandCommitRange(virtual_addr, size);
+        if (can_demand_commit) {
+            LockDemandCommit();
+            const bool registered = demand_commit_table.Register(virtual_addr, size, prot);
+            UnlockDemandCommit();
+            if (registered) {
+                void* const ptr = reinterpret_cast<void*>(virtual_addr);
+                if (phys_addr != -1 && phys_addr < DirectMemoryEnd()) {
+                    RestoreDirectSlicesLocked(phys_addr, ptr, size, true, prot);
+                }
+                LOG_INFO(Core, "Xbox demand-commit registered: va={:#x} size={} MiB prot={:#x}",
+                         virtual_addr, size / 1_MB, prot);
+                return ptr;
+            }
+        }
+
+        // Eager commit path (small mappings <= 4 MiB, file-backed, executable,
+        // or fallback when VEH / demand-commit table is unavailable).
         void* ptr = WinCompat::VirtualAllocCompat(reinterpret_cast<PVOID>(virtual_addr), size,
                                                   MEM_COMMIT, PAGE_READWRITE);
         if (!ptr) {
@@ -704,6 +898,9 @@ struct AddressSpace::Impl {
         s32 fd = region->fd;
 
 #if defined(GR2_XBOX_UWP)
+        LockDemandCommit();
+        demand_commit_table.Unregister(virtual_addr, size);
+        UnlockDemandCommit();
         if (fd == -1 && phys_base != -1 && phys_base < DirectMemoryEnd()) {
             SaveDirectSliceLocked(phys_base, virtual_addr, size, prot);
         }
@@ -907,7 +1104,8 @@ struct AddressSpace::Impl {
         bool can_coalesce = false;
         auto it_prev = it != regions.begin() ? std::prev(it) : regions.end();
         while (it_prev != regions.end() && !it_prev->second.is_mapped &&
-               it_prev->first + it_prev->second.size == it->first) {
+               it_prev->first + it_prev->second.size == it->first &&
+               IsSingleRegion(it_prev->first, it_prev->second.size + it->second.size)) {
             // If there is an earlier region, move our iterator to that and increase size.
             it_prev->second.size = it_prev->second.size + it->second.size;
             regions.erase(it);
@@ -923,7 +1121,8 @@ struct AddressSpace::Impl {
         // Check if there are adjacent free placeholders after this area.
         auto it_next = std::next(it);
         while (it_next != regions.end() && !it_next->second.is_mapped &&
-               it->first + it->second.size == it_next->first) {
+               it->first + it->second.size == it_next->first &&
+               IsSingleRegion(it->first, it->second.size + it_next->second.size)) {
             // If there is a later region, increase our current region's size
             it->second.size = it->second.size + it_next->second.size;
             regions.erase(it_next);
@@ -1089,13 +1288,45 @@ struct AddressSpace::Impl {
                 ProtectCodeBackingAlias(region, range_addr, range_size,
                                         new_flags == PAGE_EXECUTE || new_flags == PAGE_EXECUTE_READ);
             }
-#endif
+            LockDemandCommit();
+            demand_commit_table.UpdateProtection(range_addr, range_size, new_flags);
+            UnlockDemandCommit();
+            // Walk with VirtualQuery so VirtualProtectFromApp is only called on
+            // MEM_COMMIT sub-ranges; MEM_RESERVE pages receive `new_flags` when
+            // demand-committed on first touch.
+            u64 prot_offset = 0;
+            while (prot_offset < range_size) {
+                const VAddr sub_addr = range_addr + prot_offset;
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (WinCompat::VirtualQueryCompat(process, reinterpret_cast<const void*>(sub_addr),
+                                                  &mbi, sizeof(mbi)) == 0) {
+                    UNREACHABLE_MSG("VirtualQuery failed during Protect at {:#x}: {}", sub_addr,
+                                    Common::GetLastErrorMsg());
+                }
+                const VAddr mbi_end = reinterpret_cast<VAddr>(mbi.BaseAddress) + mbi.RegionSize;
+                const u64 sub_size = std::min<u64>(mbi_end - sub_addr, range_size - prot_offset);
+                if (sub_size == 0) {
+                    break;
+                }
+                if (mbi.State == MEM_COMMIT) {
+                    if (!WinCompat::VirtualProtectCompat(LPVOID(sub_addr), sub_size, new_flags,
+                                                         &old_flags)) {
+                        UNREACHABLE_MSG(
+                            "Failed to change virtual memory protection for address {:#x}, size "
+                            "{:#x}, error {}",
+                            sub_addr, sub_size, Common::GetLastErrorMsg());
+                    }
+                }
+                prot_offset += sub_size;
+            }
+#else
             if (!WinCompat::VirtualProtectCompat(LPVOID(range_addr), range_size, new_flags, &old_flags)) {
                 UNREACHABLE_MSG(
                     "Failed to change virtual memory protection for address {:#x}, size "
                     "{:#x}, error {}",
                     virtual_addr, size, Common::GetLastErrorMsg());
             }
+#endif
             if (range_addr == region.base && range_size == region.size) {
                 region.prot = new_flags;
             }
@@ -1122,13 +1353,44 @@ struct AddressSpace::Impl {
             if (it == regions.end() || !it->second.is_mapped || it->second.base > cur) {
                 return false;
             }
-            const VAddr chunk_end = std::min(end, it->second.base + it->second.size);
-            const u64 chunk_len = chunk_end - cur;
             MEMORY_BASIC_INFORMATION mbi{};
             if (!WinCompat::VirtualQueryCompat(process, reinterpret_cast<LPCVOID>(cur), &mbi,
                                                sizeof(mbi))) {
                 return false;
             }
+            const VAddr mbi_end = reinterpret_cast<VAddr>(mbi.BaseAddress) + mbi.RegionSize;
+            const VAddr chunk_end =
+                std::min({end, it->second.base + it->second.size, mbi_end});
+            const u64 chunk_len = chunk_end - cur;
+            if (chunk_len == 0) {
+                return false;
+            }
+#if defined(GR2_XBOX_UWP)
+            if (mbi.State == MEM_RESERVE) {
+                const VAddr page_begin = Common::AlignDown(cur, 4_KB);
+                const VAddr page_end = Common::AlignUp(chunk_end, 4_KB);
+                if (!WinCompat::VirtualAllocCompat(reinterpret_cast<PVOID>(page_begin),
+                                                   page_end - page_begin, MEM_COMMIT,
+                                                   PAGE_READWRITE)) {
+                    return false;
+                }
+                std::memcpy(reinterpret_cast<void*>(cur), src, chunk_len);
+                if (it->second.prot != PAGE_READWRITE) {
+                    DWORD dummy{};
+                    if (!WinCompat::VirtualProtectCompat(reinterpret_cast<PVOID>(page_begin),
+                                                         page_end - page_begin, it->second.prot,
+                                                         &dummy)) {
+                        return false;
+                    }
+                }
+                src += chunk_len;
+                cur = chunk_end;
+                if (cur >= it->second.base + it->second.size) {
+                    ++it;
+                }
+                continue;
+            }
+#endif
             // No mapping of this process is writable and executable at once, so the
             // writable protections are the two plain ones.
             const bool writable =
@@ -1180,49 +1442,17 @@ struct AddressSpace::Impl {
     }
 #endif
 
-    /// The address ranges a guest mapping may be placed in.
-    ///
-    /// One interval per host reservation, and a `separate_interval_set` so that
-    /// two reservations which touch stay two intervals. `interval_set` merges
-    /// them, which destroys the one fact `SearchFree` needs: a commit cannot
-    /// cross from one reservation into the next, however free the address space
-    /// looks on both sides of the boundary.
-    ///
-    /// The container type is the answer to two separate problems, so it is worth
-    /// naming both. The merge above is the correctness one. The other is size:
-    /// `interval_set::size()` is the set's *cardinality* -- 3,200 MiB of
-    /// reservations made it ~1.0e12 -- so any caller that counted with it asked
-    /// for terabytes. `iterative_size()` is the interval count, which is what a
-    /// count of ranges must use, and it is what `CollectUsableSpans()` takes.
-    boost::icl::separate_interval_set<VAddr> GetUsableRegions() {
-        // Closed intervals: the set is a set of addresses, so a reservation of
-        // [base, base + size) is [base, base + size - 1]. Building it half-open
-        // would leave the last address of every reservation out of the union,
-        // and one address is enough for a later insertion to bridge two
-        // reservations.
-        boost::icl::separate_interval_set<VAddr> reserved_regions;
-        for (const auto& [base, region] : regions) {
-            if (region.size == 0) {
-                continue;
-            }
-            reserved_regions.insert(
-                boost::icl::interval<VAddr>::closed(base, base + region.size - 1));
-        }
-        return reserved_regions;
+    boost::icl::separate_interval_set<VAddr> GetUsableRegions() const {
+        return HostReservationIntervals(host_reservations);
     }
 
-    bool IsSingleRegion(VAddr virtual_addr, u64 size) {
-        std::scoped_lock lk{mutex};
-        if (regions.empty() || size > UINT64_MAX - virtual_addr) {
-            return false;
-        }
-        const auto it = std::prev(regions.upper_bound(virtual_addr));
-        if (it == regions.end() || it->second.base > virtual_addr) {
-            return false;
-        }
-        return virtual_addr + size <= it->second.base + it->second.size;
+    bool IsSingleRegion(VAddr virtual_addr, u64 size) const {
+        return RangeFitsOneSpan(virtual_addr, size, host_reservations.data(),
+                                host_reservations.size());
     }
 
+    // Written once, before publishing the address space to mapping callers.
+    std::vector<ReservedSpan> host_reservations;
     std::mutex mutex;
     HANDLE process{};
     HANDLE backing_handle{};
@@ -1233,6 +1463,13 @@ struct AddressSpace::Impl {
     std::atomic<PAddr> direct_end{Core::Xbox::GuestDirectCeilingBytes};
     std::atomic<bool> preserve_direct_on_unmap{true};
     std::unique_ptr<Core::Xbox::GuestPagePager> guest_page_pager;
+    std::atomic_flag demand_commit_lock = ATOMIC_FLAG_INIT;
+    Core::Xbox::DemandCommitTable demand_commit_table{};
+    PVOID veh_handle{nullptr};
+    PFN_RemoveVectoredExceptionHandler pfn_remove_veh{nullptr};
+    std::atomic<u64> demand_commit_faults{0};
+    std::atomic<u64> demand_commit_bytes{0};
+    std::atomic<u64> demand_commit_failures{0};
 #endif
     u8* backing_base{};
     u8* virtual_base{};
@@ -1647,7 +1884,7 @@ bool AddressSpace::IsSingleRegion(VAddr virtual_addr, u64 size) {
 
 boost::icl::separate_interval_set<VAddr> AddressSpace::GetUsableRegions() {
 #ifdef _WIN32
-    // On Windows, we need to obtain the accessible intervals from the implementation's regions.
+    // On Windows, we need to obtain the accessible intervals from the original host reservations.
     return impl->GetUsableRegions();
 #else
     // On Linux and Mac, the memory space is fully represented by the three major regions

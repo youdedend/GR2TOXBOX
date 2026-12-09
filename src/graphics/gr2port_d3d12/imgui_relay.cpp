@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -40,13 +41,19 @@ CanvasMapping g_mapping;
 /// The pixels of each texture a layer has handed over, keyed by the texture's
 /// address. Kept rather than discarded: the drawing half uploads from here, and a
 /// layer that decodes an icon expects it to survive until the texture is gone.
-using Key = std::uint64_t;
-std::map<Key,std::shared_ptr<const Pixels>> g_textures;
+std::map<const ImGui::Texture*, std::shared_ptr<const Pixels>> g_textures;
 std::shared_ptr<const Snapshot> g_frame;
 std::uint64_t g_revision = 0;
-Key KeyOf(const ImGui::Texture* p) { return reinterpret_cast<std::uintptr_t>(p); }
-Key KeyOf(const ImTextureData* p) { return (Key{1}<<63) | reinterpret_cast<std::uintptr_t>(p); }
-ImGui::Texture g_own_texture;
+
+// These IDs are opaque to ImGui (never dereferenced). Each live atlas object
+// has a distinct address, just as each registered artwork/icon Texture does.
+ImTextureID AtlasId(ImTextureData* texture) { return reinterpret_cast<ImTextureID>(texture); }
+
+static_assert(sizeof(ImDrawIdx) == sizeof(std::uint32_t));
+static_assert(sizeof(ImDrawVert) == sizeof(Vertex));
+static_assert(offsetof(ImDrawVert, pos) == offsetof(Vertex, position));
+static_assert(offsetof(ImDrawVert, uv) == offsetof(Vertex, uv));
+static_assert(offsetof(ImDrawVert, col) == offsetof(Vertex, color));
 std::shared_ptr<const Pixels> CopyPixels(const void* data, u32 width, u32 height) {
     if (!data || !width || !height || width>16384 || height>16384 || std::uint64_t(width)*height*4>64ull*1024*1024) return {};
     auto image=std::make_shared<Pixels>();
@@ -90,11 +97,11 @@ void Capture(ImDrawData& draw_data) {
         if ((texture->Status==ImTextureStatus_WantCreate || texture->Status==ImTextureStatus_WantUpdates)
             && texture->Format==ImTextureFormat_RGBA32) {
             if(auto image=CopyPixels(texture->Pixels,u32(texture->Width),u32(texture->Height))) {
-                g_textures[KeyOf(texture)]=std::move(image);
-                texture->SetTexID(&g_own_texture); texture->SetStatus(ImTextureStatus_OK);
+                g_textures[AtlasId(texture)]=std::move(image);
+                texture->SetTexID(AtlasId(texture)); texture->SetStatus(ImTextureStatus_OK);
             }
         } else if(texture->Status==ImTextureStatus_WantDestroy && texture->UnusedFrames>0) {
-            g_textures.erase(KeyOf(texture)); texture->SetTexID(ImTextureID_Invalid);
+            g_textures.erase(texture->GetTexID()); texture->SetTexID(ImTextureID_Invalid);
             texture->SetStatus(ImTextureStatus_Destroyed);
         }
     }
@@ -113,8 +120,14 @@ void Capture(ImDrawData& draw_data) {
             // another thread; reset-state callbacks are unnecessary (we bind each draw).
             if(cmd.UserCallback || !cmd.ElemCount || cmd.IdxOffset>u32(list->IdxBuffer.Size) ||
                cmd.ElemCount>u32(list->IdxBuffer.Size)-cmd.IdxOffset) continue;
-            const Key key=cmd.TexRef._TexData ? KeyOf(cmd.TexRef._TexData) : KeyOf(cmd.TexRef._TexID);
-            auto image=g_textures.find(key); if(image==g_textures.end()) continue;
+            if (cmd.VtxOffset >= u32(list->VtxBuffer.Size) ||
+                cmd.TexRef.GetTexID() == ImTextureID_Invalid) continue;
+            const auto image = g_textures.find(cmd.GetTexID());
+            if (image == g_textures.end()) continue;
+            const auto first = list->IdxBuffer.Data + cmd.IdxOffset;
+            const auto vertex_count = u32(list->VtxBuffer.Size) - cmd.VtxOffset;
+            if (std::any_of(first, first + cmd.ElemCount,
+                            [vertex_count](ImDrawIdx i) { return i >= vertex_count; })) continue;
             frame->commands.push_back({cmd.ElemCount,ib+cmd.IdxOffset,vb+cmd.VtxOffset,
                 {cmd.ClipRect.x,cmd.ClipRect.y,cmd.ClipRect.z,cmd.ClipRect.w},image->second});
         }
@@ -125,10 +138,10 @@ void Capture(ImDrawData& draw_data) {
 void KeepPixels(const ImGui::Texture* texture,const void* pixels,u32 width,u32 height) {
     if(!texture) return;
     const std::scoped_lock lock{g_mutex};
-    if(auto image=CopyPixels(pixels,width,height)) g_textures[KeyOf(texture)]=std::move(image);
+    if(auto image=CopyPixels(pixels,width,height)) g_textures[texture]=std::move(image);
 }
 void Forget(const ImGui::Texture* texture) {
-    const std::scoped_lock lock{g_mutex}; g_textures.erase(KeyOf(texture));
+    const std::scoped_lock lock{g_mutex}; g_textures.erase(texture);
 }
 
 const SDL_Event* ForImGui(const SDL_Event* event, SDL_Event& copy) {

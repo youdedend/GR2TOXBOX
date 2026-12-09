@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 #include "core/uwp_memory.h"
 #include "graphics/gr2port_d3d12/d3d12ma/D3D12MemAlloc.h"
@@ -24,7 +25,7 @@ namespace Gr2Port::D3D12 {
 ///   * a hard ceiling of `Core::Xbox::EffectiveD3d12HeapBudget()` (1,200 MiB on
 ///     Xbox, 6 GiB on desktop), so the D3D12 heap can never grow into the guest
 ///     memory the emulator needs for the game itself;
-///   * LRU eviction of evictable resources at 80% of the budget (a warning and
+///   * reclamation of retired staging at 80% of the budget (a warning and
 ///     a proactive trim) and at 90% (aggressive trim, dropping every cache entry
 ///     the renderer can rebuild);
 ///   * a hard refusal at 100%, because over-committing inside a 5,120 MiB
@@ -52,12 +53,9 @@ namespace Gr2Port::D3D12 {
 ///
 /// ### Eviction contract
 ///
-/// A resource is either **evictable** (the renderer can rebuild it from the
-/// guest's memory: textures, static geometry, the PSO cache) or **resident**
-/// (render targets, the swapchain, the arenas, anything a frame in flight is
-/// reading). Only evictable resources are ever dropped, and only when the GPU is
-/// not using them — the callback receives the frame number the resource was last
-/// used in and refuses anything newer than the last completed frame.
+/// Only explicitly returned, fence-retired staging buffers enter the cache.
+/// Checked-out resources, descriptor-backed active textures and arenas are never
+/// invalidated by the allocator.
 ///
 /// ### The type handed out
 ///
@@ -140,12 +138,15 @@ private:
         resource_.Attach(other.resource_.Detach());
         allocation_ = other.allocation_;
         bytes_ = other.bytes_;
+        staging_key_ = std::exchange(other.staging_key_, 0);
         committed_ = other.committed_;
         other.allocation_ = nullptr;
         other.bytes_ = 0;
         other.committed_ = nullptr;
     }
 
+    friend class Allocator;
+    u64 staging_key_ = 0;
     ComPtr<ID3D12Resource> resource_;
     D3D12MA::Allocation* allocation_ = nullptr;
     u64 bytes_ = 0;
@@ -169,7 +170,8 @@ public:
     /// heap class: Default (GPU-only), Upload (CPU-write), Readback.
     ResourcePtr CreateResource(const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE heap_type,
                                D3D12_RESOURCE_STATES initial_state,
-                               const D3D12_CLEAR_VALUE* clear = nullptr);
+                               const D3D12_CLEAR_VALUE* clear = nullptr,
+                               bool dedicated = false);
 
     /// A committed buffer with a known size, the common case for the arenas and
     /// for upload staging.
@@ -177,14 +179,22 @@ public:
                              D3D12_RESOURCE_STATES initial_state, const wchar_t* name = nullptr,
                              bool evictable = false);
 
-    /// The renderer installs its texture-cache trimmer here.
+    /// Overrides the default retired-staging trimmer. Do not allocate from the
+    /// callback; it runs synchronously inside the budget check.
     void SetEvictionCallback(EvictionCallback callback) {
         eviction_ = std::move(callback);
     }
 
     /// Checks the budget and trims if a threshold was crossed. Called once per
     /// frame, before the frame graph allocates.
-    void BeginFrame(u64 completed_frame);
+    void BeginFrame(u64 completed_frame, bool process_pressure = false);
+
+    // Only for unmapped staging whose descriptors have been recycled. In-flight
+    // returns leave ownership with the caller. Renderer-thread only.
+    void ReturnStaging(ResourcePtr& resource, u64 last_use_fence);
+    [[nodiscard]] bool UnderPressure() const {
+        return process_pressure_ || Utilisation() >= WarnThreshold;
+    }
 
     /// Total bytes this allocator has committed to D3D12 heaps.
     [[nodiscard]] u64 CommittedBytes() const {
@@ -210,7 +220,8 @@ public:
     void LogStats() const;
 
 private:
-    bool TrimTo(double target_utilisation, u64 completed_frame);
+    bool TrimTo(double target_utilisation);
+    u64 ReclaimStaging(u64 needed);
 
     ComPtr<D3D12MA::Allocator> d3d12ma_;
     D3D12MA::ALLOCATOR_DESC allocator_desc_{};
@@ -223,6 +234,9 @@ private:
     u64 evicted_bytes_ = 0;
     u64 refused_ = 0;
     u64 frame_ = 0;
+    bool process_pressure_ = false;
+    std::vector<ResourcePtr> staging_;
+    u64 staging_bytes_ = 0;
 };
 
 } // namespace Gr2Port::D3D12

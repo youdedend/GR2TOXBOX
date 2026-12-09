@@ -1,8 +1,6 @@
-# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 55 Verified Hardware Landmines
+# Xbox Series X|S Dev Mode (UWP) — Mandatory Pre-Flight Gates & 15 Verified Hardware Landmines
 
 > **MANDATORY FOR ALL CONTRIBUTORS & AI AGENTS:** Read this entire checklist before writing or shipping any Xbox UWP code. Every rule below was verified on real **Xbox Series S / Series X Developer Mode** hardware.
->
-> Synced from [`youdedend/xbox-uwp-playbook`](https://github.com/youdedend/xbox-uwp-playbook) at commit `87802ee` (recorded in `.xbox_playbook_sha`). The project-specific landmines at the end are this port's own and are not upstream.
 
 ---
 
@@ -98,88 +96,21 @@
 50. **sRGB RTV View on `R8G8B8A8_UNORM` `CoreWindow` Backbuffers + `ResizeTarget(0, 0)` Guard (`Tiramisu`):** Flip-model `CoreWindow` swapchains require `UNORM` buffer format, so create a `DXGI_FORMAT_R8G8B8A8_UNORM_SRGB` RTV view when blitting linear-to-sRGB to prevent washed-out gamma; also ignore `ResizeTarget(0, 0)` so zero-sized calls never collapse the viewport.
 51. **Mesa 26.2.5 Dozen (`vulkan_dzn.dll`) Xbox GPU Patch Checklist (`nirally/Vitox`):** Porting Vulkan engines via Mesa Dozen onto `SraKmd_arden` requires explicit handling for four Xbox GPU quirks: 16-bit shader precision, aligned vertex inputs (repack unaligned vertex streams before D3D12 IA), depth-surface handling, and PSO compatibility.
 52. **Offline Stateful D3D12 COM Mock + Automated Log-Signature Triage (`xanstomper/Tiramisu`):** Running a lightweight stateful COM mock on Linux catches D3D12 recording/state bugs in seconds without console access, and matching known crash/stall signatures automatically speeds up phone-to-Xbox log triage.
-53. **Edge-Triggered Controller Debounce on Screen Transitions (`skitzellez/xemu-uwp` `ea117ae`):** Pressing `A` to open a dialog/browser will immediately confirm/close the newly opened screen on Frame 1 unless UI navigation uses strict rising-edge detection (`now && !prev`) and clears latched buttons on every screen transition.
+53. **Edge-Triggered Controller Debounce on Screen Transitions (`skitzellez/xemu-uwp` `ea117ae` + live `BloodborneXbox`):** Pressing `A` to open a dialog/browser will immediately confirm/close the newly opened screen on Frame 1 unless UI navigation uses strict rising-edge detection (`now && !prev`) and **latches held buttons (`prev = current_held`, NEVER `prev = 0`!)** on every screen/tab transition — setting `prev = 0` does the exact opposite and re-triggers held `LB`/`RB` at 60 Hz! Add a `150–160 ms` cooldown on `LB`/`RB` tab switches.
 54. **Non-Overlapping HUD Zones (`nirally/Vitox`):** Pin save/trophy/status notifications to top-left while keeping FPS/RAM/CPU telemetry in top-right so notifications never cover performance stats.
 55. **Explicit HLE Import / NID Gating (`nirally/Vitox`):** Never silently ignore unimplemented guest console imports (PS3/PS4/Vita NIDs) — route through an explicit dispatch table that logs the exact missing symbol and fails cleanly instead of causing silent downstream memory corruption.
-
----
-
-## Project-verified landmines (GR2TOXBOX)
-
-These came from this port's own Series S boots rather than from another team's
-project, so they are recorded here and not upstream. They are numbered `P1`-`P4`
-so they cannot be confused with the playbook's #16-55 above; the commit after each
-one is where the fix landed.
-
-P1. **`boost::icl::interval_set::size()` is a cardinality, not an interval count (GR2TOXBOX, `6117c13`):** It is the number of *addresses* the set covers — ~1.1e12 for a console's three guest reservations — so `spans.reserve(reserved.size())` asked the allocator for 17.6 TB and threw `std::bad_alloc` on the first guest mapping, before any module loaded. Count intervals with `iterative_size()`, and prefer a fixed-size array on the address-search path so no count can be mis-used at all. `interval_set` also *merges* reservations that touch, destroying the fact that a commit cannot cross from one host reservation into the next: use `separate_interval_set` when the boundary matters. Two traps in the same container: `interval_bounds::bits()` is an enum (`0` open, `1` left-open/right-closed, `2` right-open, `3` closed), so a right-closed interval's `upper()` names its last address, not one past it; and a `signed char` domain silently treats `0x80` as negative and splits intervals in the wrong order.
-
-P2. **`vma_map.find(addr)` misses inside a VMA (GR2TOXBOX, `6117c13`):** `memory.cpp`'s VMA map is keyed by each VMA's *base*. An address produced by a free-span search is almost never a base, so the exact-key lookup returned `end()` for addresses plainly inside a free VMA, and the search then advanced by one alignment: 327,680 iterations to cross a 5 GiB reservation. Use `FindVMA()` (`std::prev(upper_bound(addr))`) for "which VMA holds this address", and `find()` only when the key really is a base.
-
-P3. **Never block the ApplicationView ASTA thread for seconds (GR2TOXBOX, `6117c13`):** Attaching the D3D12 scene — 185 scene/UI/post PSOs — took 12.1 s → 74.9 s on the Series S while running on the thread that pumps `CoreWindow` and presents. The launcher could not draw *or accept input* for a minute, which reads as a hang rather than a load. Any work that can take longer than a frame belongs on a worker thread, with the frame loop presenting a progress frame (and pumping events) until it finishes. Creating pipelines on a worker is safe — `PipelineCache::GetOrCreate*` takes its own lock — but do not read its map from the presenting thread; publish progress through an atomic.
-
-P4. **A wait loop must stop on the state that means *finished* (GR2TOXBOX, `59d5a70`):**
-
-The Series S boot hung for five minutes after `scene renderers ready (all pipelines
-created)`. The loop was
-
-```cpp
-if (state != Working && state != Ready) break;   // never true
-```
-
-and `Ready` *is* the worker having finished. The one state that satisfied the test,
-`Complete`, was published inside `FinishSceneAttachment()` -- called after the loop.
-No state the loop could observe ever ended it.
-
-Two rules came out of it. First, a wait condition is written against the state that
-means done, not against the set of states it is safe to still be in; enumerate the
-terminal states and let exactly one (the one the worker is running in) continue.
-Second, that decision belongs in a value a host test can drive
-(`src/graphics/gr2port_d3d12/scene_attach.h`, `src/tests/scene_attach_test.cpp`), not
-inline in a WinRT file only a console can compile.
-
-The shape of the log is the diagnostic: `t=74953` then `t=370734`. A gap with no
-breadcrumb in it is indistinguishable from a hang *and* from slow work, which is why
-every step of a handoff across threads now logs one: worker exiting, loop exited,
-worker joined, publish begin/done, and the call into the guest.
-
-## How these rules are enforced here
-
-| Rule | Where it lives | How it is checked without a console |
-| --- | --- | --- |
-| #16 no `ALLOW_TEARING` on `CoreWindow` | `D3D12::CreateDevice` / `CreateSwapchain` (`kConsoleAllowsTearing`, `!core_window`) | `scripts/xbox_preflight_audit.py`, review |
-| #18 reserve the OS/UI cores | `Common::SetCoreReservationEnabled` + `Session::SetLocalState` | `Uwp::Guard::ReservedUiCoreCount` unit test |
-| #20 shared log handles | `Blackbox::Open` (`FILE_SHARE_READ\|WRITE\|DELETE`) | `scripts/xbox_preflight_audit.py` |
-| #22 DRED off by default, CPU submit ring | `D3D12::ConfigureDred` (`DeviceDesc::enable_dred`), `Blackbox::RecordSubmit`/`DumpSubmitRing` (128 entries) | `Uwp::Guard::DredEnabled`/`SubmitRingIndex` unit test + audit |
-| #22/#23 post-hang exit, fence retirement | `D3D12::HandleDeviceFailure`, `D3D12::WaitForFence` | `Uwp::Guard::FenceRetired` unit test |
-| #24/#31/#32 memory pressure | `Session::PollMemoryPressure`, `D3D12::Allocator::BeginFrame` | `Uwp::Guard::ClassifyPressure` unit test |
-| #28 `B` must not exit the app | `GameView::SetWindow` (`SystemNavigationManager::BackRequested`) | `scripts/xbox_preflight_audit.py` |
-| #30/#40 worker caps | `Uwp::Guard::ShaderWorkerCap` | unit test |
-| #39 crash-handler stack bounds | `Blackbox::OnException` (`CurrentThreadStackBounds` + `StackPointerInBounds`) | `Uwp::Guard::StackPointerInBounds` unit test |
-| #41 trim before the deferral | `Session::NotifySuspending` → `Renderer::TrimForSuspend` → `IDXGIDevice3::Trim` | `scripts/xbox_preflight_audit.py` |
-| #50 zero-size resize | `D3D12::ResizeSwapchain` (`width == 0 \|\| height == 0`) | review |
-| #53 rising-edge input + per-frame consume | `Uwp::Input::Latch`, `PadInput::Consume` | `src/tests/xbox_input_latch_test.cpp` |
-| Safe Mode auto-unlatch | `Uwp::Guard::kSafeModeHealthyWindowMs` (30 s) | `Uwp::Guard::SafeModeWindowElapsed` unit test |
-
-Three of the playbook's rules are *not* applicable to this port yet, and saying so is
-cheaper than pretending otherwise:
-
-- **#31 (put large caches on USB, not in `LocalState`)**: the D3D12 backend keeps no
-  on-disk pipeline or shader cache at all. `PipelineCachePath()` belongs to the Vulkan
-  backend, which `gr2port_d3d12.cmake` replaces, so there is nothing large to relocate
-  yet. When a D3D12 cache is added, it belongs on the drive with the most free space
-  (`EnumerateVolumes` + `Common::UwpFs::DiskFreeSpace` already answer that for the
-  launcher) with a fallback to `LocalState`.
-- **#50 (`ResizeTarget(0, 0)`)**: this port never calls `ResizeTarget`; the swapchain is
-  resized with `ResizeBuffers` from the display plan, and `D3D12::ResizeSwapchain` already
-  refuses a zero width or height. The audit fails any literal `ResizeTarget(0, 0)` so the
-  rule stays true if that changes.
-- **#24/#32 *eviction*** — the pressure bands, `HeapCompact` and heap-growth refusal in
-  `Session::PollMemoryPressure` are live, but nothing registers an eviction callback:
-  `Allocator::CreateBuffer(..., bool evictable)` still drops the flag on the floor
-  (`(void)evictable`) and none of the renderer's resources can currently be rebuilt from
-  the game's own data, so `SetEvictionCallback` would have nothing to evict. Wiring it is
-  a renderer feature -- a registry of rebuildable resources plus the rebuild path -- not a
-  one-line guard, and pretending otherwise would put a callback in the hot allocation path
-  that always returns zero. The playbook's #31 has the same root cause (no on-disk cache
-  exists to relocate yet). The *policy* half of both rules is implemented and unit-tested;
-  the *reclaim* half is what is still missing.
+56. **DirectWrite `0x8007067D` (`ERROR_CROSS_PARTITION_VIOLATION`) on Packaged Fonts (live `DemonSoulsXbox`):** Passing a raw file path to a custom `IDWriteFontFileLoader` causes DirectWrite to reopen the TTF from outside the AppContainer partition during `EndDraw()`, failing with `0x8007067D`. Load packaged TTFs via `CreateFile2FromAppW` into **in-memory `IDWriteFontFileStream` buffers** and use an isolated `IDWriteFactory2` local-only font fallback.
+57. **Never Hold `gpu_mutex` Across Disk I/O or PSO Compilation + Keep Watchdog ≤3.5s (live `BloodborneXbox`):** Holding `gpu_mutex` during 200+ MiB shader-cache reads or `Create*PipelineState` starves `Present()` for >3.5s and trips the watchdog, while raising the watchdog to 10s lets Xbox Dev Mode hard-freeze the console before recovery. Release `gpu_mutex` around file I/O and thread-safe PSO creation, return immediately if `Present()`'s `try_lock_for(25ms)` fails (NEVER touch `command_list_`/`EndFrame()` unlocked!), and keep the hard watchdog ≤3,500 ms.
+58. **D3D12 ImGui Multi-Frame VB/IB Ring Buffering & Per-Cmd `ImTextureID` Binding (live `GR2TOXBOX`):** With 3 frames in flight, sharing a single upload vertex/index buffer causes stretched diagonal triangle spikes across the UI (CPU overwrites vertices while the GPU rasterizes frame N-1) — always allocate 3 per-frame VB/IB slices gated by frame fences. Also bind every `ImDrawCmd`'s actual `GetTexID()` SRV slot (not slot 0 / font atlas), otherwise background key art (`pic1.png`) and Kenney button icons render as the giant ImGui font atlas!
+59. **`AddVectoredExceptionHandler` Returns `NULL` in UWP AppContainer (live `DemonSoulsXbox`):** Never treat `AddVectoredExceptionHandler == NULL` as a fatal boot error on Xbox UWP. For fixed-RAM consoles (e.g., PS3's 512 MiB RAM), reserve the virtual window with `VirtualAllocFromApp(..., MEM_RESERVE, PAGE_NOACCESS)` and explicitly `MEM_COMMIT` active regions in ≤64 MiB RW chunks instead of relying on demand-commit VEH faults.
+60. **Shared `stdout` + `stderr` Runtime Log Handle (`win32=32` `ERROR_SHARING_VIOLATION`, live `DemonSoulsXbox`):** Opening the same `LocalState\runtime.log` twice for `stdout` and `stderr` fails with `win32=32`. Open ONE `CreateFile2FromAppW` handle with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` (bootstrapping missing UWP console streams against `NUL` first), then duplicate that single fd into both `stdout` and `stderr` via `_dup2`.
+61. **Native XAudio2 2.9 Static Link + `CoInitializeEx(COINIT_MULTITHREADED)` on Worker Threads (live `P.T.Xbox` & `DemonSoulsXbox`):** Never dynamically `LoadLibrary("xaudio2_9.dll")` on Xbox UWP (fails silently in AppContainer). Link directly against Windows SDK `xaudio2.lib`, call `CoInitializeEx(nullptr, COINIT_MULTITHREADED)` on any background thread before `XAudio2Create`, and call `StopEngine()`/`StartEngine()` on PLM Suspend/Resume.
+62. **Never Call `ExecuteCommandLists()` Per 4-Byte / 8-Byte Upload Write (`SraKmd_arden` WDDM Storm, live `BloodborneXbox`):** Calling `ExecuteCommandLists()` + `Signal()` for every 4-byte/8-byte GPU label/memory write floods the DIRECT queue with thousands of `DxgkDdiSubmitCommand` IOCTLs/sec, forcing GPU pipeline drains and per-submission `COMMON` state decay and causing 200+ ms `Present()` spikes. Coalesce micro-writes into the open command list and return `SubmittedValue()` (so waiters wait on `SubmittedValue() + 1` and flush only on `FenceWait`, `Dispatch`, `Draw`, `Present`, or batch cap).
+63. **Async Ring-Buffered USB Logging & Event-Cached `Gamepad::Gamepads` on Xbox UWP ASTA (live `BloodborneXbox` + Microsoft Learn):** Never call synchronous `FlushFileBuffers()` to a USB stick (`E:\`) on every runtime log line while the game streams assets from the same USB stick, and never poll `Gamepad::Gamepads()` or `MemoryManager::AppMemoryUsage()` every frame on the `CoreWindow` ASTA thread. Drain runtime logs asynchronously on a low-priority background thread (flushing immediately on errors/crashes), cache `Gamepad` instances via `GamepadAdded`/`GamepadRemoved`, pin all `std::thread` workers off OS/UI cores `0–1`, and track lock-free `ui_loop_phase` around every UI loop step.
+64. **64 KiB VEH Demand-Commit for >4 GiB PS4/PS5 Direct Memory + `ProtectHost` & Base-Address Traps (live `GR2TOXBOX` `48fd0ae`/`d7ab318`/`e21a7ae`):** When a PS4/PS5 title allocates `>4 GiB` direct memory (e.g., Gravity Rush 2's `4,454 MiB`) inside Xbox Series S's `5,120 MiB` cap, keep the base virtual layout (`5,056 MiB`) as `MEM_RESERVE`, eagerly commit only small ranges (`≤ 4 MiB`), and demand-commit larger ranges on first touch in **64 KiB chunks** via an allocation-free `DemandCommitTable` inside a Vectored Exception Handler (`VirtualAllocFromApp`). Resolve `AddVectoredExceptionHandler` from `KernelBase.dll` using official `WindowsApp.lib` APIs ONLY (`VirtualQuery(&VirtualQuery, &mbi, sizeof(mbi))` → `mbi.AllocationBase` + `GetProcAddress` via `api-ms-win-core-libraryloader-l1-2-0.dll`) so desktop `kernel32.dll` is never imported. **Two live traps caught on Series S:** (a) calling `VirtualProtectFromApp` (`ProtectHost`) on an uncommitted ELF/PRX segment (e.g., `eboot.bin` `.data`) fails with `ERROR_INVALID_ADDRESS` unless `ProtectHost` commits or updates the demand-commit table first; (b) using a 64 GiB `USER_MIN` (`0x1000000000ULL`) as the demand-commit lower bound silently excludes PS4 pools at `0x200000000..0x500000000` (causing eager commit + OOM) — use the actual early guest base (`0x100000000ULL`).
+65. **D3D11On12 Overlay First-Frame `PRESENT → RENDER_TARGET` Barrier & Text-Free Frame 1 (live `DemonSoulsXbox` `19fc65d`):** Wrapping a D3D12 swapchain backbuffer for D3D11On12/D2D/DWrite with `InState = PRESENT` and `OutState = PRESENT` triggers silent draw failure or device loss on Xbox Series S. Explicitly transition `PRESENT → RENDER_TARGET` before D3D11On12 acquisition (returning to `PRESENT` on release), protect allocator reuse and Overlay→Game handoff with per-buffer fences, resync `GetCurrentBackBufferIndex()` after overlay teardown and at each frame start, render **Frame 1 text-free** (beating the activation watchdog), disable system-font fallback, and load packaged `.ttf` fonts via `FromApp`-backed DirectWrite memory streams and scan USB/drives only *after* Frame 1 succeeds.
+66. **Emergency Crash / GPU-Hang USB Mirror Blindspot & Per-Process Log Rotation (live `BloodborneXbox` `8e86447` & `DemonSoulsXbox` `465f99b`):** Even with an async 256 KiB ring-buffered logger (#63), if `EmergencyExitOnGpuHang` drains only to `LocalState` without writing to the USB mirror (`LogEmergencyWriteMirror`), or if `LastChanceFilter` resolves helpers from `kernel32.dll` instead of `KernelBase.dll`, a hard freeze/TDR leaves the USB log abruptly truncated on the last line with zero diagnosis. Always drain the async ring to BOTH `LocalState` and a bounded emergency USB mirror write on GPU hang/crash, resolve `KernelBase.dll` via `VirtualQuery(&VirtualQuery, ...)`, and rotate startup logs (`boot.log → boot_prev.log`, `runtime.log → runtime_prev.log`) once at process startup via `FromApp` APIs (never on resume or export).
+67. **Static PS3/Cell Recompilation (`ps3recomp`) on Xbox UWP — SPU Enablement & `musttail` (`DemonSoulsXbox` `465f99b`):** Static recompilation fits Xbox UWP cleanly (zero JIT/W^X, PS3's `512 MiB` RAM fits easily inside `5,120 MiB`), but building with `-DPORT_ENABLE_SPU=OFF` blocks SPU-heavy titles (audio, physics, RSX command dispatch). Wire BOTH PPU (`ppu_loader.py` → `ppu_lifter.py`) AND SPU (`build_spu_workloads.py --merge-chunks --constructor` + `spu_dispatch_mt.c` compiled with `clang-cl` `musttail` + `DS_AVX2=ON` for Zen 2) alongside `SPU_INTERP_UNLIFTED=1` fallback, bundle `d3dcompiler_47.dll` in the MSIX root if the RSX D3D12 backend calls `D3DCompile` at runtime, and target native `30 FPS` first (`DES_FPS=30`).
+68. **Vendored D3D12 Backend `GetCompletedValue() == UINT64_MAX` Trap (`DemonSoulsXbox` `rsx_d3d12_backend.c`):** Vendored upstream D3D12 renderers frequently check `GetCompletedValue(fence) < fence_value` without checking `completed == UINT64_MAX`. Because `UINT64_MAX < fence_value` is `false`, a real Xbox TDR / `DEVICE_REMOVED` is silently misclassified as "GPU finished!" instead of logging `GetDeviceRemovedReason()` and halting. Audit every `GetCompletedValue()` call in vendored renderers too, not only the UWP shell.
+69. **Unintended MSIX Bloat From Bundled AI/Voice Models & Unused CJK Fonts (`P.T.Xbox` `1.1.47.0` — 283 MB MSIX audit):** Always inspect the packed `.msix` (`unzip -l *.msix | sort -k1 -n -r | head -15`). A 283 MB MSIX that looked like `.pdb` bloat actually contained **250 MB (80%) of two redundant Whisper voice models** (`ggml-small.en-q5_1.bin` 190 MB + `ggml-base.en-q5_1.bin` 60 MB) plus 18 MB of `NotoSansSC.ttf` while the `.exe` was only 14 MB. Ship at most ONE quantized voice model (or load optional models from `D:\DevelopmentFiles` / USB on demand) and strip unused CJK fonts so Device Portal sideloads stay fast.
+70. **Launcher `TickLauncher()` 3-State Enum (`GR2TOXBOX` `6ca5242`):** Never return a single `bool` (`false` = exit) from a UWP launcher tick loop for both "user pressed Launch" and "user/OS requested Stop" — pressing A on Home or Safe Mode will cleanly exit the process instead of entering scene attachment / guest boot. Always return an explicit 3-state enum (`Continue`, `LaunchRequested`, `Stopped`) and unit-test both Home and Safe Mode launch paths.

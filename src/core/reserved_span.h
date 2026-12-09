@@ -23,6 +23,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include <boost/icl/separate_interval_set.hpp>
 
 #include "common/types.h"
 
@@ -34,29 +37,52 @@ struct ReservedSpan {
     u64 upper = 0;
 };
 
-/// The most reservations a guest address space is expected to report.
-///
-/// The console reports three (two below `EarlyGuestBase` and the user area above
-/// it), and nothing in this port creates more. This is the size of the fixed
-/// array the span list is built into, so it is also the point past which
-/// CollectUsableSpans() stops adding spans.
-///
-/// A compile-time bound is deliberate. The list used to be a `std::vector` that
-/// the caller reserved space for, and the reservation -- `reserved.size()` on a
-/// `boost::icl::interval_set`, which is the set's *cardinality* and not its
-/// interval count -- was the `std::bad_alloc` that stopped the Series S at the
-/// first module. A fixed array cannot be mis-sized, and `std::array` also makes
-/// the count a size_type rather than a weight in addresses.
-inline constexpr std::size_t kMaxReservedSpans = 16;
+/// Capture the original host allocations before the guest can split the map.
+template <typename RegionMap>
+[[nodiscard]] std::vector<ReservedSpan> SnapshotHostReservations(const RegionMap& regions) {
+    std::vector<ReservedSpan> spans;
+    spans.reserve(regions.size()); // std::map entry count, not ICL cardinality
+    for (const auto& [base, region] : regions) {
+        if (region.size != 0) {
+            spans.push_back({base, base + region.size});
+        }
+    }
+    return spans;
+}
 
-/// The span list as a value: fixed storage plus the filled prefix, so a caller
-/// holds it on the stack and there is no allocation on the address-search path.
+/// Preserve boundaries even when two independent OS allocations touch.
+[[nodiscard]] inline boost::icl::separate_interval_set<VAddr>
+HostReservationIntervals(const std::vector<ReservedSpan>& spans) {
+    boost::icl::separate_interval_set<VAddr> result;
+    for (const auto& [lower, upper] : spans) {
+        result.insert(boost::icl::interval<VAddr>::closed(lower, upper - 1));
+    }
+    return result;
+}
+
+/// Inline capacity: ordinary Xbox and desktop layouts stay on the stack.
+/// Unusual layouts spill to heap storage instead of dropping valid reservations.
+inline constexpr std::size_t kMaxReservedSpans = 64;
+
 struct ReservedSpanList {
     std::array<ReservedSpan, kMaxReservedSpans> spans{};
     std::size_t count = 0;
+    std::vector<ReservedSpan> overflow;
+
+    void Append(ReservedSpan span) {
+        if (count < spans.size()) {
+            spans[count] = span;
+        } else {
+            if (overflow.empty()) {
+                overflow.assign(spans.begin(), spans.end());
+            }
+            overflow.push_back(span);
+        }
+        ++count;
+    }
 
     [[nodiscard]] const ReservedSpan* data() const noexcept {
-        return spans.data();
+        return overflow.empty() ? spans.data() : overflow.data();
     }
     [[nodiscard]] std::size_t size() const noexcept {
         return count;
@@ -121,19 +147,30 @@ struct ReservedSpanList {
     return 0;
 }
 
-/// Copies the intervals of an interval container into a `ReservedSpanList`,
-/// keeping only those that can hold part of `[from, limit)`.
-///
-/// `iterative_size()` is the interval count and is used only as a sanity bound:
-/// the loop is driven by the container's own iterators, so the list can never be
-/// built from a count. That is the point of this function. The caller it replaces
-/// sized a vector with `interval_set::size()`, which is the set's cardinality --
-/// the number of addresses it covers -- and on a console that is around 1.0e12,
-/// so the vector asked for terabytes before the first module had been read.
-///
-/// The container is a template rather than a `boost::icl::interval_set<VAddr>`
-/// parameter so the host test can hand it a plain `std::vector<ReservedSpan>`
-/// and the same code runs under the sanitizers. Both spell `lower()`/`upper()`.
+/// Search candidate host spans, then consult the live guest VMA covering each
+/// candidate. Skip occupied VMAs in one step instead of probing every page.
+/// `lookup` returns a VMA pointer or nullptr. Zero means no fit.
+template <typename Lookup>
+[[nodiscard]] u64 FindFreeInReservedSpans(u64 from, u64 limit, u64 size, u64 alignment,
+                                          const ReservedSpanList& spans, Lookup lookup) {
+    while (true) {
+        const u64 candidate = FindFirstFittingAddress(from, size, alignment, spans.data(),
+                                                      spans.size());
+        if (candidate == 0 || candidate >= limit || size > limit - candidate) {
+            return 0;
+        }
+        const auto* vma = lookup(candidate);
+        if (vma && vma->IsFree() && vma->Contains(candidate, size)) {
+            return candidate;
+        }
+        const u64 next = vma ? vma->base + vma->size : candidate + alignment;
+        if (next <= from) {
+            return 0;
+        }
+        from = next;
+    }
+}
+
 /// The low end of an interval, whether it spells it as a field (`ReservedSpan`)
 /// or as a method (`boost::icl`'s intervals). Template code that reads either
 /// goes through this so the two spellings cannot drift.
@@ -188,14 +225,7 @@ template <typename Intervals>
         if (upper <= from || lower >= limit) {
             continue;
         }
-        // Out of room: a guest address space with more than kMaxReservedSpans
-        // reservations would search a subset of them. Dropping the tail silently
-        // would turn that into a mapping failure with no explanation, so it is
-        // reported once here instead of guessed at later.
-        if (out.count == kMaxReservedSpans) {
-            return out;
-        }
-        out.spans[out.count++] = ReservedSpan{lower, upper};
+        out.Append({lower, upper});
     }
     return out;
 }

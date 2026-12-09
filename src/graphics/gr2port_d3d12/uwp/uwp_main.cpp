@@ -255,12 +255,14 @@ private:
             // The deferral is what buys the time: the console freezes the process when
             // it is completed, or when its deadline passes, whichever is first.
             const auto deferral = args.SuspendingOperation().GetDeferral();
+            Gr2Port::Blackbox::Snapshot("suspend-deferral-acquired");
             try {
                 Gr2Port::Uwp::Session::NotifySuspending();
             } catch (...) {
                 Gr2Port::Blackbox::RecordException("GameView::OnSuspending::NotifySuspending",
                                                    "unknown exception");
             }
+            Gr2Port::Blackbox::Milestone("suspend: completing deferral");
             deferral.Complete();
         } catch (const winrt::hresult_error& e) {
             LogWinrtError("GameView::OnSuspending", e);

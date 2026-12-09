@@ -54,8 +54,8 @@ set_property(CACHE GR2_RENDERER PROPERTY STRINGS VULKAN D3D12)
 # D3D12 (Xbox has no Vulkan driver), the WindowsStore system name, and the strict
 # W^X / 5,120 MiB memory rules in src/core/uwp_*.cpp.
 option(GR2_XBOX_UWP "Build the Xbox Series X|S UWP package" OFF)
-set(GR2_XBOX_GUEST_MEMORY_CEILING_MIB "3200" CACHE STRING
-    "Xbox UWP guest-memory commit ceiling in MiB (must be below the 5120 MiB pool)")
+set(GR2_XBOX_GUEST_MEMORY_CEILING_MIB "5056" CACHE STRING
+    "Xbox UWP guest-memory virtual ceiling in MiB (demand-committed via VEH under the 5120 MiB pool)")
 if (NOT GR2_XBOX_GUEST_MEMORY_CEILING_MIB MATCHES "^[0-9]+$"
         OR GR2_XBOX_GUEST_MEMORY_CEILING_MIB LESS 640
         OR GR2_XBOX_GUEST_MEMORY_CEILING_MIB GREATER_EQUAL 5120)

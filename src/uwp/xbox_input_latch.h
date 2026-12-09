@@ -23,6 +23,8 @@
 
 #include <array>
 #include <cstddef>
+#include <chrono>
+#include <optional>
 
 namespace Gr2Port::Uwp::Input {
 
@@ -93,6 +95,23 @@ public:
 private:
     std::array<bool, kButtons> held_{};
     bool consumed_ = false;
+};
+
+// Filter rising edges only; a tap during the cooldown is discarded, not queued.
+class TabCooldown {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    int Step(bool left, bool right, Clock::time_point now) noexcept {
+        if ((!left && !right) || (next_ && now < *next_)) {
+            return 0;
+        }
+        next_ = now + std::chrono::milliseconds{150};
+        return right ? 1 : -1;
+    }
+
+private:
+    std::optional<Clock::time_point> next_;
 };
 
 } // namespace Gr2Port::Uwp::Input
