@@ -16,6 +16,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/memory.h"
 #include "core/memory.h"
+#include "core/reserved_span.h"
 #include "core/uwp_wx.h"
 #include "core/uwp_memory.h"
 #include "core/uwp_guest_memory.h"
@@ -301,6 +302,10 @@ struct AddressSpace::Impl {
                        Common::GetLastErrorMsg());
 #endif
         }
+
+        // Keep the adopted early arena and all other original reservations
+        // independent of later MapRegion/Unmap splits and coalescing.
+        host_reservations = SnapshotHostReservations(regions);
 
         // Set these constants to ensure code relying on them works.
         // These do not fully encapsulate the state of the address space.
@@ -1099,7 +1104,8 @@ struct AddressSpace::Impl {
         bool can_coalesce = false;
         auto it_prev = it != regions.begin() ? std::prev(it) : regions.end();
         while (it_prev != regions.end() && !it_prev->second.is_mapped &&
-               it_prev->first + it_prev->second.size == it->first) {
+               it_prev->first + it_prev->second.size == it->first &&
+               IsSingleRegion(it_prev->first, it_prev->second.size + it->second.size)) {
             // If there is an earlier region, move our iterator to that and increase size.
             it_prev->second.size = it_prev->second.size + it->second.size;
             regions.erase(it);
@@ -1115,7 +1121,8 @@ struct AddressSpace::Impl {
         // Check if there are adjacent free placeholders after this area.
         auto it_next = std::next(it);
         while (it_next != regions.end() && !it_next->second.is_mapped &&
-               it->first + it->second.size == it_next->first) {
+               it->first + it->second.size == it_next->first &&
+               IsSingleRegion(it->first, it->second.size + it_next->second.size)) {
             // If there is a later region, increase our current region's size
             it->second.size = it->second.size + it_next->second.size;
             regions.erase(it_next);
@@ -1435,49 +1442,17 @@ struct AddressSpace::Impl {
     }
 #endif
 
-    /// The address ranges a guest mapping may be placed in.
-    ///
-    /// One interval per host reservation, and a `separate_interval_set` so that
-    /// two reservations which touch stay two intervals. `interval_set` merges
-    /// them, which destroys the one fact `SearchFree` needs: a commit cannot
-    /// cross from one reservation into the next, however free the address space
-    /// looks on both sides of the boundary.
-    ///
-    /// The container type is the answer to two separate problems, so it is worth
-    /// naming both. The merge above is the correctness one. The other is size:
-    /// `interval_set::size()` is the set's *cardinality* -- 3,200 MiB of
-    /// reservations made it ~1.0e12 -- so any caller that counted with it asked
-    /// for terabytes. `iterative_size()` is the interval count, which is what a
-    /// count of ranges must use, and it is what `CollectUsableSpans()` takes.
-    boost::icl::separate_interval_set<VAddr> GetUsableRegions() {
-        // Closed intervals: the set is a set of addresses, so a reservation of
-        // [base, base + size) is [base, base + size - 1]. Building it half-open
-        // would leave the last address of every reservation out of the union,
-        // and one address is enough for a later insertion to bridge two
-        // reservations.
-        boost::icl::separate_interval_set<VAddr> reserved_regions;
-        for (const auto& [base, region] : regions) {
-            if (region.size == 0) {
-                continue;
-            }
-            reserved_regions.insert(
-                boost::icl::interval<VAddr>::closed(base, base + region.size - 1));
-        }
-        return reserved_regions;
+    boost::icl::separate_interval_set<VAddr> GetUsableRegions() const {
+        return HostReservationIntervals(host_reservations);
     }
 
-    bool IsSingleRegion(VAddr virtual_addr, u64 size) {
-        std::scoped_lock lk{mutex};
-        if (regions.empty() || size > UINT64_MAX - virtual_addr) {
-            return false;
-        }
-        const auto it = std::prev(regions.upper_bound(virtual_addr));
-        if (it == regions.end() || it->second.base > virtual_addr) {
-            return false;
-        }
-        return virtual_addr + size <= it->second.base + it->second.size;
+    bool IsSingleRegion(VAddr virtual_addr, u64 size) const {
+        return RangeFitsOneSpan(virtual_addr, size, host_reservations.data(),
+                                host_reservations.size());
     }
 
+    // Written once, before publishing the address space to mapping callers.
+    std::vector<ReservedSpan> host_reservations;
     std::mutex mutex;
     HANDLE process{};
     HANDLE backing_handle{};
@@ -1909,7 +1884,7 @@ bool AddressSpace::IsSingleRegion(VAddr virtual_addr, u64 size) {
 
 boost::icl::separate_interval_set<VAddr> AddressSpace::GetUsableRegions() {
 #ifdef _WIN32
-    // On Windows, we need to obtain the accessible intervals from the implementation's regions.
+    // On Windows, we need to obtain the accessible intervals from the original host reservations.
     return impl->GetUsableRegions();
 #else
     // On Linux and Mac, the memory space is fully represented by the three major regions

@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <map>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -276,18 +277,18 @@ void CollectUsableSpansFiltersTheSearchWindow() {
           0);
 }
 
-void CollectUsableSpansStopsAtItsBound() {
-    // More intervals than the array holds: the list fills and stops rather than
-    // overwriting. kMaxReservedSpans is documented as "more than this is a
-    // configuration error", so the contract is "the first N", not "all of them".
+void CollectUsableSpansKeepsOverflow() {
+    // More reservations than the inline array can hold must not hide the tail.
     std::array<ReservedSpan, kMaxReservedSpans + 4> many{};
     for (std::size_t i = 0; i < many.size(); ++i) {
         many[i] = ReservedSpan{i * 2 * PageSize, i * 2 * PageSize + PageSize};
     }
     const ReservedSpanList spans = CollectUsableSpans(many);
-    CHECK(spans.size() == kMaxReservedSpans);
-    CHECK(spans.spans[kMaxReservedSpans - 1].lower ==
-          (kMaxReservedSpans - 1) * 2 * PageSize);
+    CHECK(spans.size() == many.size());
+    CHECK(spans.data()[kMaxReservedSpans - 1].lower == many[kMaxReservedSpans - 1].lower);
+    CHECK(spans.data()[many.size() - 1].upper == many.back().upper);
+    CHECK(FindFirstFittingAddress(many.back().lower, PageSize, PageSize, spans.data(),
+                                  spans.size()) == many.back().lower);
 }
 
 // ---------------------------------------------------------------------------
@@ -430,6 +431,53 @@ void SkippingAnExactKeyMissIsNotALinearWalkAnyMore() {
     CHECK(new_steps == 0);     // the new one does not step at all here
 }
 
+void SequentialPrxLoadsKeepOriginalHostSpans() {
+    struct Region {
+        u64 base, size;
+        bool free;
+        bool IsFree() const { return free; }
+        bool Contains(u64 addr, u64 length) const {
+            return addr >= base && addr - base <= size && length <= size - (addr - base);
+        }
+    };
+    constexpr u64 lower = 0x7fff0000, upper = 0xffff0000;
+    constexpr u64 hint = 0x80000000, prx_size = 0x824000, alignment = 0x1000;
+    std::map<u64, Region> regions{{lower, {lower, upper - lower, true}},
+                                  {upper, {upper, 2 * MiB, true}}};
+    const auto host = Core::SnapshotHostReservations(regions);
+    const auto lookup = [&](u64 addr) -> const Region* {
+        const auto it = regions.upper_bound(addr);
+        if (it == regions.begin()) return nullptr;
+        const auto& region = std::prev(it)->second;
+        return region.Contains(addr, 1) ? &region : nullptr;
+    };
+    for (u64 n = 0; n < 24; ++n) {
+        const auto usable = Core::HostReservationIntervals(host);
+        CHECK(usable.iterative_size() == 2);
+        const auto spans = CollectUsableSpans(usable, hint, upper + 2 * MiB);
+        CHECK(spans.size() == 2 && spans.data()[0].upper == upper);
+        const auto found = Core::FindFreeInReservedSpans(hint, upper + 2 * MiB, prx_size,
+                                                        alignment, spans, lookup);
+        CHECK(found == hint + n * prx_size);
+        if (found == 0) return;
+        const auto free_tail = *lookup(found);
+        regions.erase(free_tail.base);
+        if (free_tail.base < found) {
+            regions.emplace(free_tail.base, Region{free_tail.base, found - free_tail.base, true});
+        }
+        // Text/data/trampoline and a module-owned reserved tail.
+        u64 cursor = found;
+        for (const u64 bytes : {prx_size - 0x800000, u64{0x7fe000}, u64{0x1000}, u64{0x1000}}) {
+            regions.emplace(cursor, Region{cursor, bytes, false});
+            cursor += bytes;
+        }
+        regions.emplace(cursor, Region{cursor, upper - cursor, true});
+        CHECK(RangeFitsOneSpan(found, prx_size, host.data(), host.size()));
+    }
+    CHECK(regions.size() > kMaxReservedSpans);
+    CHECK(!RangeFitsOneSpan(upper - alignment, 2 * alignment, host.data(), host.size()));
+}
+
 } // namespace
 
 int main() {
@@ -445,7 +493,8 @@ int main() {
     CollectUsableSpansNeverBuildsFromACount();
     CollectUsableSpansKeepsTouchingReservationsSeparate();
     CollectUsableSpansFiltersTheSearchWindow();
-    CollectUsableSpansStopsAtItsBound();
+    CollectUsableSpansKeepsOverflow();
+    SequentialPrxLoadsKeepOriginalHostSpans();
     QuantitiesFromRealIntervalContainers();
     CollectUsableSpansReadsABoostIntervalSet();
     // The exact shape of SearchFree: the cardinality, and the exact-key lookup.
