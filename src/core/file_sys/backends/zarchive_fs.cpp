@@ -201,6 +201,12 @@ s64 ZArchiveFile::Read(void* dst, u64 size) {
             &job);
     }
     const u64 read = job.out;
+    if (read > clamped) {
+        LOG_ERROR(Kernel_Fs,
+                  "ZArchive read returned an invalid byte count: archive='{}' node={} "
+                  "offset={:#x} requested_bytes={} clamped_bytes={} raw_result={:#x}",
+                  m_archive_path.filename().string(), m_node, pos, size, clamped, read);
+    }
 
     {
         std::scoped_lock lk{m_position_mutex};

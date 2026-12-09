@@ -1565,6 +1565,9 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
     if (file->type == Core::FileSys::FileType::Device) {
         s64 result = file->device->preadv(iov, iovcnt, offset);
         if (result < 0) {
+            LOG_ERROR(Kernel_Fs, "preadv device failed: fd={} path='{}' offset={:#x} "
+                                 "iovcnt={} backend_result={}",
+                      fd, file->m_guest_name, offset, iovcnt, result);
             ErrSceToPosix(result);
             return -1;
         }
@@ -1572,6 +1575,9 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
     } else if (file->type == Core::FileSys::FileType::Directory) {
         s64 result = file->directory->preadv(iov, iovcnt, offset);
         if (result < 0) {
+            LOG_ERROR(Kernel_Fs, "preadv directory failed: fd={} path='{}' offset={:#x} "
+                                 "iovcnt={} backend_result={}",
+                      fd, file->m_guest_name, offset, iovcnt, result);
             ErrSceToPosix(result);
             return -1;
         }
@@ -1588,6 +1594,8 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
         file->Seek(pos);
     };
     if (!file->Seek(offset)) {
+        LOG_ERROR(Kernel_Fs, "preadv seek failed: fd={} path='{}' offset={:#x} iovcnt={}",
+                  fd, file->m_guest_name, offset, iovcnt);
         *__Error() = POSIX_EIO;
         return -1;
     }
@@ -1602,6 +1610,12 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
         }
         s64 bytes = ReadFile(file, iov[i].iov_base, iov[i].iov_len);
         if (bytes < 0) {
+            LOG_ERROR(Kernel_Fs,
+                      "preadv backend read failed: fd={} path='{}' backend={} offset={:#x} "
+                      "iov={}/{} requested_bytes={} completed_bytes={} backend_result={} errno={}",
+                      fd, file->m_guest_name,
+                      !file->handle ? "missing" : (file->GetHostFile() ? "host" : "virtual"),
+                      offset, i, iovcnt, iov[i].iov_len, total_read, bytes, *__Error());
             return total_read > 0 ? total_read : -1;
         }
         total_read += bytes;
