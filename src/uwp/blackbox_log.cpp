@@ -496,6 +496,29 @@ void Pso(std::uint64_t value) noexcept { pso.store(value, std::memory_order_rela
 void PsoCreated(std::uint64_t hash) noexcept {
     pso_count.fetch_add(1, std::memory_order_relaxed); Pso(hash);
 }
+#if defined(GR2_XBOX_UWP)
+void PipelineCreation(const char* kind, bool begin, std::uint64_t hash,
+                      std::uint64_t bytecode_bytes, std::int32_t hr) noexcept {
+    Line l;
+    l.Text("pso "); l.Text(kind); l.Text(begin ? " begin" : " end");
+    l.Text(" thread="); l.Dec(GetCurrentThreadId());
+    l.Text(" hash="); l.Hex(hash);
+    l.Text(" bytecode_bytes="); l.Dec(bytecode_bytes);
+    if (!begin) {
+        l.Text(" hr="); l.Hex32(static_cast<std::uint32_t>(hr));
+    }
+    try {
+        using winrt::Windows::System::MemoryManager;
+        const auto usage = MemoryManager::AppMemoryUsage();
+        const auto limit = MemoryManager::AppMemoryUsageLimit();
+        l.Text(" app_bytes="); l.Dec(usage);
+        l.Text(" app_limit_bytes="); l.Dec(limit);
+    } catch (...) {
+        l.Text(" app_memory=unavailable");
+    }
+    Write(l.data, l.used, true);
+}
+#endif
 std::uint64_t PsoCount() noexcept { return pso_count.load(std::memory_order_relaxed); }
 
 void RecordSubmit(std::uint64_t frame_value, std::uint64_t fence_value, std::uint32_t queue) noexcept {

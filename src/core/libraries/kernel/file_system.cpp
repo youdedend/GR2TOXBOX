@@ -1615,8 +1615,10 @@ s64 PS4_SYSV_ABI posix_preadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s
 s64 PS4_SYSV_ABI sceKernelPreadv(s32 fd, const OrbisKernelIovec* iov, s32 iovcnt, s64 offset) {
     s64 result = posix_preadv(fd, iov, iovcnt, offset);
     if (result < 0) {
-        LOG_ERROR(Kernel_Fs, "error = {}", *__Error());
-        return ErrnoToSceKernelError(*__Error());
+        const int error = *__Error();
+        LOG_ERROR(Kernel_Fs, "preadv failed: fd={} iovcnt={} offset={:#x} result={} errno={}",
+                  fd, iovcnt, offset, result, error);
+        return ErrnoToSceKernelError(error);
     }
     return result;
 }

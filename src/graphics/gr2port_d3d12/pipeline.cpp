@@ -421,8 +421,16 @@ bool CreateGraphicsPipeline(ID3D12Device8* device, const RootSignature& root,
     // Patch arity is an IA topology, not a PSO stream subobject. The HS/DS
     // bytecode carries its own control-point contracts; SetPipeline binds the IA.
 
+    const auto hash = PipelineCache::HashGraphics(desc);
+#if defined(GR2_XBOX_UWP)
+    const auto bytecode_bytes = desc.vs.size() + desc.ps.size() + desc.gs.size() + desc.hs.size() + desc.ds.size();
+    Blackbox::PipelineCreation("graphics", true, hash, bytecode_bytes);
+#endif
     const HRESULT hr = device->CreateGraphicsPipelineState(
         &state, IID_PPV_ARGS(out.state.GetAddressOf()));
+#if defined(GR2_XBOX_UWP)
+    Blackbox::PipelineCreation("graphics", false, hash, bytecode_bytes, hr);
+#endif
     if (FAILED(hr)) {
         BlackboxRecordDeviceRemoved(device);
         LOG_CRITICAL(Graphics,
@@ -445,7 +453,7 @@ bool CreateGraphicsPipeline(ID3D12Device8* device, const RootSignature& root,
     out.hs = desc.hs;
     out.ds = desc.ds;
     out.cs = {};
-    out.hash = PipelineCache::HashGraphics(desc);
+    out.hash = hash;
     Blackbox::PsoCreated(out.hash);
     return true;
 }
@@ -464,8 +472,16 @@ bool CreateComputePipeline(ID3D12Device8* device, const RootSignature& root,
     state.CachedPSO = {nullptr, 0};
     state.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
+    const auto hash = PipelineCache::HashCompute(cs);
+#if defined(GR2_XBOX_UWP)
+    const auto bytecode_bytes = cs.size();
+    Blackbox::PipelineCreation("compute", true, hash, bytecode_bytes);
+#endif
     const HRESULT hr =
         device->CreateComputePipelineState(&state, IID_PPV_ARGS(out.state.GetAddressOf()));
+#if defined(GR2_XBOX_UWP)
+    Blackbox::PipelineCreation("compute", false, hash, bytecode_bytes, hr);
+#endif
     if (FAILED(hr)) {
         BlackboxRecordDeviceRemoved(device);
         LOG_CRITICAL(Graphics, "D3D12 pipeline: CreateComputePipelineState failed: {}",
@@ -480,7 +496,7 @@ bool CreateComputePipeline(ID3D12Device8* device, const RootSignature& root,
     out.cs = cs;
     out.patch_control_points = 0;
     out.ia_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    out.hash = PipelineCache::HashCompute(cs);
+    out.hash = hash;
     Blackbox::PsoCreated(out.hash);
     return true;
 }
